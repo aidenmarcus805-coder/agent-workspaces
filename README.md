@@ -15,13 +15,13 @@ npm test
 powershell -NoProfile -File tests/desktop.ps1
 ```
 
-The C# switcher uses Direct2D and DirectWrite for labels and control surfaces, DWM for live thumbnails and Mica, and GDI+ for image composition and fallback drawing. The tray switcher discovers connected virtual displays and provides preview, pause, takeover, and moving a window to the primary display and back. Configure extra displays only when a task needs them. The switcher and server share state under `%APPDATA%/AgentWorkspaces`. These tools run in your existing Windows session and do not establish an RDP session.
+The C# switcher uses Direct2D and DirectWrite for controls, Windows.UI.Composition for selection motion, DWM for live previews and Mica, and GDI+ for images and fallback drawing. See the [desktop design system](docs/design.md). The tray switcher discovers connected virtual displays and provides preview, pause, takeover, and moving a window to the primary display and back. Configure extra displays only when a task needs them. The switcher and server share state under `%APPDATA%/AgentWorkspaces`. These tools run in your existing Windows session and do not establish an RDP session.
 
 Only run one switcher on a Windows desktop. If upgrading from the original Quartz installation, see [migration](docs/migration.md) first.
 
 ## Customize a layout
 
-Right-click the tray icon to rename a workspace or choose a window to bring to Main. Labels can change while an agent works. IDs stay stable. Ctrl+Alt+1 through 9 select connected displays from left to right, then top to bottom. When Windows reserves a number shortcut, the switcher tries Ctrl+Alt+F1 through F9 for the corresponding slot. Add Shift to the number shortcut to send the focused window from Main. Use the arrow shortcuts with Ctrl+Alt or the tray for larger layouts.
+Open the dock from the tray and select the arrow leaving a square to bring a window to Main. One available window moves immediately. With multiple windows you can choose one. Right-click the tray icon to rename a workspace or choose a window to bring to Main. Labels can change while an agent works. IDs stay stable. Ctrl+Alt+1 through 9 select connected displays from left to right, then top to bottom. When Windows reserves a number shortcut, the switcher tries Ctrl+Alt+F1 through F9 for the corresponding slot. Add Shift to the number shortcut to send the focused window from Main. Use the arrow shortcuts with Ctrl+Alt or the tray for larger layouts.
 
 The CLI accepts IDs from `npm run status`. Substitute your own display and ID in these examples.
 

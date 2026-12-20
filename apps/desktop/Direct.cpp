@@ -38,27 +38,27 @@ static bool finish() {
     return false;
 }
 
-extern "C" __declspec(dllexport) int PaintLabel(HDC dc, int x, int y, int width, int height,
-    UINT32 color, const wchar_t* text, float size, int weight, int alignment) {
+extern "C" __declspec(dllexport) int PaintLabelWithFace(HDC dc, int x, int y, int width, int height,
+    UINT32 color, const wchar_t* text, float size, int weight, int alignment, int face) {
     if (!fonts && FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
         reinterpret_cast<IUnknown**>(fonts.GetAddressOf())))) return false;
     struct Style {
         float size;
-        int weight, alignment;
+        int weight, alignment, face;
         ComPtr<IDWriteTextFormat> format;
     };
     static std::array<Style, 12> cache{};
     static size_t next = 0;
     IDWriteTextFormat* format = nullptr;
     for (const auto& style : cache) {
-        if (style.size == size && style.weight == weight && style.alignment == alignment) {
+        if (style.size == size && style.weight == weight && style.alignment == alignment && style.face == face) {
             format = style.format.Get();
             break;
         }
     }
     if (!format) {
         ComPtr<IDWriteTextFormat> fresh;
-        if (FAILED(fonts->CreateTextFormat(L"Segoe UI", nullptr, static_cast<DWRITE_FONT_WEIGHT>(weight),
+        if (FAILED(fonts->CreateTextFormat(face == 1 ? L"Segoe Fluent Icons" : face == 2 ? L"Segoe MDL2 Assets" : L"Segoe UI", nullptr, static_cast<DWRITE_FONT_WEIGHT>(weight),
             DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, L"", &fresh))) return false;
         format = fresh.Get();
         format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
@@ -69,7 +69,7 @@ extern "C" __declspec(dllexport) int PaintLabel(HDC dc, int x, int y, int width,
         ComPtr<IDWriteInlineObject> ellipsis;
         if (SUCCEEDED(fonts->CreateEllipsisTrimmingSign(format, &ellipsis)))
             format->SetTrimming(&trim, ellipsis.Get());
-        cache[next++ % cache.size()] = {size,weight,alignment,fresh};
+        cache[next++ % cache.size()] = {size,weight,alignment,face,fresh};
     }
     if (!begin(dc,x,y,width,height,color)) return false;
     target->DrawText(text, static_cast<UINT32>(wcslen(text)), format,

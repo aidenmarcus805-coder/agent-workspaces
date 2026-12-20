@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<meta charset="utf-8">
+<title>Agent Workspaces adapter preview</title>
+<style>
+  body {
+    font: 14px "Segoe UI", sans-serif;
+    max-width: 720px;
+    margin: 20px auto;
+    --color-text: CanvasText;
+    --color-text-secondary: color-mix(in srgb,CanvasText 76%,Canvas);
+    --color-text-tertiary: color-mix(in srgb,CanvasText 66%,Canvas);
+    --color-border: color-mix(in srgb,CanvasText 15%,Canvas);
+    --color-surface-elevated-secondary: Canvas;
+    --color-token-charts-blue: #2587df;
+  }
+  * { box-sizing: border-box }
+  :root { color-scheme: light dark }
+</style>
+<main></main>
+<script>const module = {};</script>
+<script src="../integrations/codex-plusplus/index.js"></script>
+<script>
+  const bounds = {x: 0, y: 0, width: 1920, height: 1080};
+  const image = 'data:image/svg+xml,' + encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080">' +
+    '<rect width="1920" height="1080" fill="#8ab1d5"/></svg>');
+  const windows = [{app: 'Browser', windowId: '1', title: 'Site preview', bounds, image}];
+  const state = {
+    projects: {}, threads: {}, displays: [], switcher: true, cua: {checked: true, ok: true},
+    workspaces: {studio: {label: 'Studio', display: 'DISPLAY2', id: 'studio', status: 'active', bounds, windows}}
+  };
+  let render;
+  let command;
+  const live = location.hash === '#live';
+  window.onerror = () => { document.body.dataset.test = 'error'; };
+  module.exports.start({
+    ipc: {
+      on: () => () => {},
+      async invoke(name, args) {
+        if (name === 'view') return {capturedAt: Date.now(), windows};
+        if (name === 'switcher') command = args;
+        return state;
+      }
+    },
+    log: console,
+    settings: {registerPage(page) { render = page.render; }}
+  });
+  render(document.querySelector('main'));
+  setTimeout(() => {
+    if (live) [...document.querySelectorAll('button')].find(el => el.textContent === 'Live view').click();
+    setTimeout(() => {
+      const root = document.querySelector(live ? 'dialog[open]' : 'main');
+      root.querySelector('.qws-list-row')?.focus();
+      const highlight = !live || root.querySelector('img[data-highlight]');
+      const fits = root.scrollWidth <= root.clientWidth + 1 && root.getBoundingClientRect().right <= innerWidth;
+      root.querySelector('[data-primary]').click();
+      setTimeout(() => {
+        const ok = highlight && fits && command?.action === 'pick' && command.workspaceId === 'studio';
+        if (!document.body.dataset.test) document.body.dataset.test = ok ? 'pass' : 'fail';
+      }, 20);
+    }, 100);
+  }, 50);
+</script>

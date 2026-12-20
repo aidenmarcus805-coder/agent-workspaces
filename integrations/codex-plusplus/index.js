@@ -28,6 +28,7 @@ const MENU_CONTEXT_TTL = 1500; // ms a sidebar interaction may wait for its DOM 
 const MONITOR = '<rect x="1.75" y="2.75" width="12.5" height="8.5" rx="1.5"/><path d="M5.5 13.75h5M8 11.25v2.5"/>';
 const ICONS = {
   monitor: MONITOR,
+  bring: '<path d="M9 2h5v5m0-5L7 9M6 3H3.5A1.5 1.5 0 0 0 2 4.5v8A1.5 1.5 0 0 0 3.5 14h8a1.5 1.5 0 0 0 1.5-1.5V10"/>',
   chevron: '<path d="m6 4 4 4-4 4"/>',
   check: '<path d="m3.5 8.25 3 3 6-6.75"/>',
   pause: '<path d="M6 4v8M10 4v8"/>',
@@ -41,6 +42,10 @@ const ICONS = {
 
 const STYLE = `
 [data-qws-trigger],[data-qws-menu],[data-qws-dialog],.qws-settings,[data-qws-project-badge],[data-qws-native-item]{
+  --qws-accent:var(--color-token-charts-blue,AccentColor);
+  --qws-selected:color-mix(in srgb,var(--qws-accent) 16%,transparent);
+  --qws-surface:var(--color-surface-elevated-secondary,Canvas);
+  --qws-control:32px;--qws-radius:8px;--qws-gap:8px;
   --qws-active:var(--color-green-500,#00a240);--qws-paused:var(--color-yellow-500,#d99a1b);--qws-takeover:var(--color-red-500,#e02e2a);
   --qws-hover:var(--color-background-primary-ghost-hover,rgb(255 255 255 / .08));
   --qws-fill:color-mix(in srgb,currentColor 7%,transparent);--qws-fill-hover:color-mix(in srgb,currentColor 12%,transparent);
@@ -49,9 +54,8 @@ const STYLE = `
 .qws-dot{width:6px;height:6px;border-radius:50%;flex:none;background:var(--qws-active)}
 .qws-dot[data-status="paused"]{background:var(--qws-paused)}
 .qws-dot[data-status="takeover"]{background:var(--qws-takeover)}
-.qws-dot[data-activity="busy"]{animation:qws-pulse 1.2s ease-in-out infinite}
+.qws-dot[data-activity="busy"]{background:var(--qws-accent)}
 .qws-dot[data-activity="waiting"]{background:var(--qws-paused)}
-@keyframes qws-pulse{0%,100%{box-shadow:0 0 0 0 color-mix(in srgb,var(--qws-active) 55%,transparent)}50%{box-shadow:0 0 0 3px color-mix(in srgb,var(--qws-active) 0%,transparent)}}
 .qws-activity{font-size:var(--text-xs,12px);color:var(--color-text-tertiary);line-height:1.35}
 .qws-muted{color:var(--color-text-secondary)}
 .qws-faint{color:var(--color-text-tertiary)}
@@ -65,25 +69,23 @@ button[data-qws-trigger][hidden]{display:none}
 button[data-qws-trigger].qws-fallback{height:28px;min-width:28px;border:0;border-radius:var(--radius-md,8px);background:transparent;color:var(--color-text);cursor:pointer}
 button[data-qws-trigger].qws-fallback:hover,button[data-qws-trigger].qws-fallback[data-state="open"]{background:var(--qws-hover)}
 
-/* Menu: compact select-list in the shadcn/Linear idiom — hairline border, tight
-   rhythm, icon-led rows, one right-aligned check for the current selection. */
-[data-qws-menu]{position:fixed;inset:auto;margin:0;width:280px;max-height:calc(100dvh - 16px);overflow:auto;padding:4px;
-  border:0;border-radius:12px;background:var(--color-surface-elevated-secondary);color:var(--color-text);
-  box-shadow:0 0 0 1px var(--color-border),0 16px 40px -16px rgb(0 0 0/.5),0 4px 12px -6px rgb(0 0 0/.3);
+[data-qws-menu]{position:fixed;inset:auto;margin:0;width:min(304px,calc(100dvw - 16px));max-height:calc(100dvh - 16px);
+  box-sizing:border-box;overflow:auto;padding:6px;border:1px solid var(--color-border);border-radius:14px;
+  background:var(--qws-surface);color:var(--color-text);box-shadow:0 10px 30px -10px rgb(0 0 0/.28);
   font:inherit;font-size:var(--text-sm,13px);scrollbar-width:thin}
 [data-qws-menu] .qws-menu-head{display:flex;flex-direction:column;gap:4px;padding:8px 10px}
 [data-qws-menu] .qws-head-row{display:flex;align-items:center;gap:8px;min-width:0}
 [data-qws-menu] .qws-eyebrow{font-size:11px;font-weight:500;color:var(--color-text-tertiary)}
 [data-qws-menu] .qws-menu-title{flex:1;min-width:0;font-weight:600;line-height:1.35}
-[data-qws-menu] .qws-label{padding:6px 10px 3px;font-size:10.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;
+[data-qws-menu] .qws-label{padding:10px 10px 4px;font-size:12px;font-weight:600;
   color:var(--color-text-tertiary)}
 [data-qws-menu] .qws-sep{height:1px;margin:5px 6px;background:var(--color-border)}
-[data-qws-menu] .qws-item{width:100%;min-height:32px;padding:6px 8px;border:0;border-radius:7px;background:transparent;color:inherit;
+[data-qws-menu] .qws-item{width:100%;min-height:36px;padding:8px 10px;border:0;border-radius:var(--qws-radius);background:transparent;color:inherit;
   display:flex;align-items:center;gap:10px;text-align:start;font:inherit;font-size:var(--text-sm,13px);line-height:1.35;cursor:pointer;
   transition:background-color .1s ease}
 [data-qws-menu] .qws-item:hover:not(:disabled),[data-qws-menu] .qws-item:focus-visible{background:var(--qws-hover);outline:none}
 [data-qws-menu] .qws-item:disabled{cursor:default;opacity:.45}
-[data-qws-menu] .qws-item[aria-checked="true"]{background:color-mix(in srgb,currentColor 12%,transparent)}
+[data-qws-menu] .qws-item[aria-checked="true"]{background:var(--qws-selected)}
 [data-qws-menu] .qws-item-icon{width:16px;height:16px;flex:none;display:inline-flex;align-items:center;justify-content:center;
   color:var(--color-text-tertiary)}
 [data-qws-menu] .qws-item[aria-checked="true"] .qws-item-icon{color:var(--color-text)}
@@ -103,7 +105,7 @@ button[data-qws-trigger].qws-fallback:hover,button[data-qws-trigger].qws-fallbac
 [data-qws-menu] .qws-item[data-danger="true"]:hover:not(:disabled),
 [data-qws-menu] .qws-item[data-danger="true"]:focus-visible{background:color-mix(in srgb,var(--qws-takeover) 14%,transparent)}
 [data-qws-menu] .qws-note{padding:4px 10px 8px;font-size:var(--text-xs,12px);color:var(--color-text-tertiary);line-height:1.45}
-[data-qws-picker]{width:260px}
+[data-qws-picker]{width:min(284px,calc(100dvw - 16px))}
 .qws-error{color:var(--qws-takeover);font-size:var(--text-xs,12px);line-height:1.45}
 
 /* Sidebar project badge: same footprint as the native sidebar icon buttons. */
@@ -123,40 +125,48 @@ button[data-qws-trigger].qws-fallback:hover,button[data-qws-trigger].qws-fallbac
 [data-qws-menu] .qws-error{padding:4px 10px 8px}
 
 /* Buttons used in the dialog and settings page. */
-.qws-btn{height:28px;padding:0 10px;display:inline-flex;align-items:center;gap:6px;border:0;border-radius:var(--radius-md,8px);
+.qws-btn{height:var(--qws-control);padding:0 12px;display:inline-flex;align-items:center;gap:var(--qws-gap);border:0;border-radius:var(--qws-radius);transition:background-color .12s ease;
   background:var(--qws-fill);color:var(--color-text);font:inherit;font-size:var(--text-sm,13px);font-weight:500;white-space:nowrap;cursor:pointer}
 .qws-btn:hover:not(:disabled){background:var(--qws-fill-hover)}
+.qws-btn[data-primary]{background:var(--qws-selected);font-weight:600}
+.qws-btn[data-primary]:hover:not(:disabled){background:color-mix(in srgb,var(--qws-accent) 24%,transparent)}
+.qws-btn[data-danger]:hover:not(:disabled){background:color-mix(in srgb,var(--qws-takeover) 14%,transparent)}
 .qws-btn:disabled{opacity:.45;cursor:default}
 .qws-btn.qws-ghost{background:transparent}
 .qws-btn.qws-ghost:hover:not(:disabled){background:var(--qws-hover)}
-.qws-btn.qws-icon-only{width:28px;padding:0;justify-content:center}
+.qws-btn.qws-icon-only{width:var(--qws-control);padding:0;justify-content:center}
 .qws-btn:focus-visible,[data-qws-menu] .qws-item:focus-visible,button[data-qws-trigger]:focus-visible{outline:2px solid var(--color-ring);outline-offset:1px}
-.qws-pill{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 8px;border-radius:999px;background:var(--qws-fill);
+.qws-pill{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 4px;
   font-size:var(--text-xs,12px);font-weight:500;color:var(--color-text-secondary);white-space:nowrap}
 
 /* Live view dialog. */
 dialog[data-qws-dialog]{width:min(1100px,calc(100vw - 48px));max-height:calc(100dvh - 48px);padding:0;margin:auto;border:0;overflow:auto;
-  border-radius:var(--radius-3xl,20px);background:var(--color-surface-elevated-secondary);color:var(--color-text);
+  border-radius:var(--radius-3xl,20px);background:var(--qws-surface);color:var(--color-text);
   box-shadow:var(--shadow-lg),0 0 0 .5px var(--color-border);font:inherit;font-size:var(--text-sm,13px)}
 dialog[data-qws-dialog]::backdrop{background:rgb(0 0 0 / .4)}
 [data-qws-dialog] .qws-dlg{padding:20px 24px 24px;display:flex;flex-direction:column;gap:16px}
 [data-qws-dialog] .qws-dlg-head{display:flex;align-items:center;gap:12px}
-[data-qws-dialog] h2{margin:0;font-size:17px;font-weight:600;line-height:1.3}
+[data-qws-dialog] h2{margin:0;font-size:18px;font-weight:600;line-height:1.3;overflow-wrap:anywhere}
 [data-qws-dialog] .qws-dlg-title{min-width:0;flex:1;display:flex;flex-direction:column;gap:2px}
-.qws-monitor{position:relative;width:100%;overflow:hidden;border-radius:12px;background:#0d0d0e;box-shadow:0 0 0 .5px var(--color-border)}
+.qws-monitor{position:relative;width:100%;overflow:hidden;border-radius:12px;background:var(--qws-fill);box-shadow:0 0 0 .5px var(--color-border)}
+.qws-monitor:has(img,.qws-missing){background:#0d0d0e}
 .qws-monitor img{position:absolute;display:block;object-fit:fill;pointer-events:none;transition:outline-color .12s ease;outline:2px solid transparent;outline-offset:-2px}
 .qws-monitor img[data-highlight]{outline-color:var(--color-token-charts-blue,#0285ff)}
-.qws-monitor .qws-missing{position:absolute;display:grid;place-items:center;border:1px dashed var(--color-border);color:var(--color-text-tertiary);font-size:var(--text-xs,12px)}
-.qws-monitor .qws-monitor-empty{position:absolute;inset:0;display:grid;place-items:center;color:var(--color-text-tertiary)}
-[data-qws-dialog] .qws-dlg-grid{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:20px;align-items:start}
-.qws-list{display:flex;flex-direction:column;border-radius:12px;box-shadow:0 0 0 .5px var(--color-border);overflow:hidden}
-.qws-list-row{display:flex;align-items:center;gap:10px;padding:8px 12px;min-height:40px}
-.qws-list-row + .qws-list-row{border-top:.5px solid var(--color-border)}
+.qws-monitor .qws-missing{position:absolute;display:grid;place-items:center;border:1px dashed var(--color-border);color:#d2d5dc;font-size:var(--text-xs,12px)}
+.qws-monitor .qws-monitor-empty{position:absolute;inset:0;display:grid;place-items:center;color:var(--color-text-secondary)}
+.qws-callout .qws-row-actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr))}
+.qws-callout .qws-btn{justify-content:center;padding-inline:6px}
+.qws-callout .qws-btn[data-primary]{grid-column:1/-1;height:36px}
+.qws-error:empty{display:none}
+[data-qws-dialog] .qws-dlg-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(260px,30%);gap:24px;align-items:start}
+.qws-list{display:flex;flex-direction:column;max-height:32dvh;overflow:auto}
+.qws-list-row{display:flex;align-items:center;gap:12px;padding:8px;min-height:40px;border-radius:var(--qws-radius)}
+.qws-list-row:focus-visible{outline:2px solid var(--qws-accent);outline-offset:-2px}
 .qws-list-row:hover{background:var(--qws-hover)}
 .qws-list-main{min-width:0;flex:1;display:flex;flex-direction:column;gap:1px}
 .qws-section-label{font-size:var(--text-xs,12px);font-weight:500;color:var(--color-text-tertiary);margin:0 0 8px}
-.qws-callout{padding:12px 14px;border-radius:12px;background:var(--qws-fill);display:flex;flex-direction:column;gap:10px;line-height:1.5}
-.qws-row-actions{display:flex;flex-wrap:wrap;gap:6px}
+.qws-callout{padding:0;display:flex;flex-direction:column;gap:10px;line-height:1.5}
+.qws-row-actions{display:flex;flex-wrap:wrap;gap:var(--qws-gap)}
 [data-qws-dialog] .qws-dlg-foot{display:flex;align-items:center;gap:12px;color:var(--color-text-tertiary);font-size:var(--text-xs,12px)}
 .qws-switch{display:inline-flex;align-items:center;gap:8px;cursor:pointer;color:var(--color-text-secondary);font-size:var(--text-xs,12px);border:0;background:none;padding:0;font:inherit}
 .qws-switch-track{width:28px;height:16px;border-radius:999px;background:color-mix(in srgb,currentColor 25%,transparent);position:relative;transition:background .15s ease}
@@ -168,39 +178,32 @@ dialog[data-qws-dialog]::backdrop{background:rgb(0 0 0 / .4)}
 /* Settings page. */
 .qws-settings{display:flex;flex-direction:column;gap:24px}
 .qws-settings .qws-page-head{display:flex;flex-direction:column;gap:4px}
-.qws-settings .qws-page-title{font-size:var(--text-base,15px);font-weight:500}
+.qws-preview{min-width:0}
+.qws-preview .qws-section-label{margin-top:16px}
+.qws-settings .qws-page-title{font-size:20px;font-weight:600;letter-spacing:-.02em}
+.qws-settings section{border-top:1px solid var(--color-border);padding-top:20px}
+.qws-settings .qws-ws-head,.qws-card-row,.qws-dlg-foot{flex-wrap:wrap}
+.qws-card-label{flex:1 1 170px;overflow-wrap:anywhere}
 .qws-settings .qws-ws-head{display:flex;align-items:baseline;gap:8px;margin:0 0 8px}
-.qws-settings .qws-ws-name{font-weight:500}
-.qws-card{display:flex;flex-direction:column;border-radius:var(--radius-lg,10px);box-shadow:0 0 0 .5px var(--color-border);background:var(--color-background-panel,transparent)}
-.qws-card-row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px}
+.qws-settings .qws-ws-name{font-size:16px;font-weight:600;overflow-wrap:anywhere}
+.qws-card{display:flex;flex-direction:column}
+.qws-card-row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 0}
 .qws-card-row + .qws-card-row{border-top:.5px solid var(--color-border)}
 .qws-card-label{min-width:0;display:flex;flex-direction:column;gap:2px}
 .qws-settings .qws-ws-delete{margin-inline-start:auto;height:22px;padding:0 8px;font-size:var(--text-xs,12px)}
 .qws-settings .qws-ws-delete[data-confirm]{color:var(--qws-takeover)}
 .qws-card-row.qws-add{justify-content:flex-start;gap:8px}
-.qws-field{height:28px;min-width:0;padding:0 8px;border:.5px solid var(--color-border);border-radius:var(--radius-md,8px);
+.qws-field{height:var(--qws-control);max-width:100%;min-width:0;padding:0 8px;border:.5px solid var(--color-border);border-radius:var(--radius-md,8px);
   background:transparent;color:var(--color-text);font:inherit;font-size:var(--text-sm,13px)}
 .qws-add input.qws-field{flex:1}
 .qws-field:focus-visible{outline:2px solid var(--color-ring);outline-offset:1px}
-@media (prefers-reduced-motion:reduce){.qws-monitor img,.qws-switch-track,.qws-switch-track::after{transition:none}.qws-dot[data-activity="busy"]{animation:none}}
-/* Follow the host palette and Windows accessibility preferences. */
-[data-qws-menu],dialog[data-qws-dialog]{
-  --qws-surface:var(--color-surface-elevated-secondary,Canvas);
-  background:var(--qws-surface);
-  box-shadow:0 0 0 1px var(--color-border),0 14px 42px -16px rgb(0 0 0/.32);
+@media (prefers-reduced-motion:reduce){
+  .qws-btn,.qws-monitor img,.qws-switch-track,.qws-switch-track::after,[data-qws-menu] .qws-item,[data-qws-menu] .qws-checkmark{transition:none}
 }
-@media (prefers-reduced-transparency:no-preference){
-  [data-qws-menu],dialog[data-qws-dialog]{
-    background:color-mix(in srgb,var(--qws-surface) 86%,transparent);
-    backdrop-filter:blur(32px);
-  }
-  dialog[data-qws-dialog]::backdrop{backdrop-filter:blur(8px);background:rgb(0 0 0/.23)}
-}
-.qws-settings .qws-card{background:transparent;box-shadow:none;border-radius:0}
-.qws-settings .qws-card-row{padding-inline:0}
-@media (prefers-reduced-motion:reduce){.qws-dot[data-activity]{animation:none}}
 @media (forced-colors:active){
-  [data-qws-menu],dialog[data-qws-dialog]{background:Canvas;color:CanvasText;border:1px solid CanvasText;box-shadow:none;backdrop-filter:none}
+  [data-qws-menu],dialog[data-qws-dialog]{background:Canvas;color:CanvasText;border:1px solid CanvasText;box-shadow:none}
+  .qws-btn,.qws-switch-track{border:1px solid ButtonText}
+  [data-qws-menu] .qws-item[aria-checked="true"]{outline:1px solid Highlight;outline-offset:-1px}
   .qws-dot{border:1px solid CanvasText}
 }
 
@@ -437,7 +440,7 @@ function mount(api) {
       type: 'button',
       class: compact ? 'qws-item' : 'qws-btn',
       role: compact ? 'menuitem' : null,
-      dataset: compact && danger ? { danger: 'true' } : null,
+      dataset: danger ? { danger: 'true' } : iconName === 'bring' ? { primary: '' } : null,
       disabled: store.state?.switcher === false && task.switcher ? true : null,
       title: store.state?.switcher === false && task.switcher ? 'WorkspaceSwitcher is not installed' : null,
       onclick: () => run(surface, errorSlot, async () => {
@@ -453,7 +456,7 @@ function mount(api) {
     const toggle = ws.status === 'active'
       ? make('Pause agent', 'pause', { run: () => setStatus(ws.id, 'paused') })
       : make('Resume agent', 'resume', { run: () => setStatus(ws.id, 'active') });
-    const bring = make('Bring window to Main', 'view', { switcher: true, run: () => switcher('pick', ws.id) });
+    const bring = make('Bring to Main', 'bring', { switcher: true, run: () => switcher('pick', ws.id) });
     return [bring, toggle, peek, takeOver];
   }
 
@@ -1113,6 +1116,7 @@ function mount(api) {
     const errorSlot = h('div', { class: 'qws-error', role: 'alert' });
     const monitor = h('div', { class: 'qws-monitor', role: 'img' });
     const list = h('div', { class: 'qws-list' });
+    const inventory = h('div', { hidden: true }, h('div', { class: 'qws-section-label', text: 'Windows on this monitor' }), list);
     const updated = h('span', { 'aria-live': 'polite' });
     const statusPill = h('span', { class: 'qws-pill' });
     const controls = h('div', { class: 'qws-row-actions' });
@@ -1152,16 +1156,24 @@ function mount(api) {
 
     function paintList() {
       const windows = snapshot?.windows || [];
-      list.replaceChildren(...(windows.length ? windows.map(win => h('div', {
-        class: 'qws-list-row',
+      inventory.hidden = windows.length === 0;
+      const focused = list.contains(document.activeElement) ? document.activeElement.dataset.windowId : null;
+      list.replaceChildren(...windows.map(win => h('div', {
+        dataset: { windowId: win.windowId },
+        class: 'qws-list-row', tabindex: '0',
+        onfocus: () => highlight(win.windowId, true),
+        onblur: () => highlight(win.windowId, false),
         onmouseenter: () => highlight(win.windowId, true),
         onmouseleave: () => highlight(win.windowId, false)
       },
       h('div', { class: 'qws-list-main' },
         h('span', { class: 'qws-truncate', text: win.app }),
         h('span', { class: 'qws-truncate qws-faint', text: win.title || 'Untitled window' })),
-      h('span', { class: 'qws-faint', text: `${win.bounds.width} × ${win.bounds.height}` })))
-        : [h('div', { class: 'qws-list-row qws-faint', text: loading && !snapshot ? 'Loading windows…' : 'No windows on this monitor.' })]));
+      h('span', { class: 'qws-faint', text: `${win.bounds.width} × ${win.bounds.height}` }))));
+      if (focused) {
+        const row = [...list.children].find(node => node.dataset.windowId === focused);
+        (row || closeBtn).focus({ preventScroll: true });
+      }
     }
 
     function paintControls() {
@@ -1177,7 +1189,7 @@ function mount(api) {
         h('div', {},
           ws.status === 'takeover'
             ? `You’re in control of ${ws.label}’s screen and agent input is held. Return to Main (or Ctrl+Alt+M) lets the agent continue.`
-            : `View screen shows ${ws.label}’s whole screen inside your main display; clicks and scrolls go through without moving anything. Take control lets you use its mouse and keyboard directly while the agent waits.`),
+            : `Bring a window here, or take control to use the mouse and keyboard while the agent waits.`),
         h('div', { class: 'qws-activity', text: activityText(ws) }),
         controls);
     }
@@ -1215,9 +1227,8 @@ function mount(api) {
             h('h2', { id: titleId, text: `${ws.label} — Live view` }),
             h('span', { class: 'qws-muted', text: wsMeta(ws) })),
           statusPill, closeBtn),
-        monitor,
         h('div', { class: 'qws-dlg-grid' },
-          h('div', {}, h('div', { class: 'qws-section-label', text: 'Windows on this monitor' }), list),
+          h('div', { class: 'qws-preview' }, monitor, inventory),
           h('div', {}, h('div', { class: 'qws-section-label', text: 'Control' }), callout)),
         errorSlot,
         h('div', { class: 'qws-dlg-foot' }, updated, h('span', { style: { flex: '1' } }), autoSwitch, refreshBtn)));
@@ -1282,7 +1293,7 @@ function mount(api) {
       sig = next;
       const head = h('div', { class: 'qws-page-head' },
         h('div', { class: 'qws-page-title', text: 'Agent Workspaces' }),
-        h('div', { class: 'qws-muted', text: 'Assign Codex threads to virtual monitors. Agents act through the cua_workspaces MCP server, only on their assigned monitor and only with background input.' }));
+        h('div', { class: 'qws-muted', text: 'Choose where each thread works. Agents use background input on their assigned monitor.' }));
       if (!state) {
         view.replaceChildren(head, h('div', { class: 'qws-muted', text: store.error || 'Loading…' }));
         return;
@@ -1295,14 +1306,14 @@ function mount(api) {
         ? free.map(d => h('option', { value: d.display, text: `${displayName(d)} · ${d.bounds.width} × ${d.bounds.height} at ${d.bounds.x}, ${d.bounds.y}` }))
         : [h('option', { value: '', text: 'No free display' })]));
       if (free.some(d => d.display === chosen)) displaySelect.value = chosen;
-      addForm.hidden = false;
+      addForm.hidden = free.length === 0;
       const deletable = workspaceIds(state).length > 1;
       const thread = currentThread() || lastThread;
       const cua = state.cua?.checked
         ? (state.cua.ok ? 'Running' : `Unavailable — ${state.cua.error}`)
         : 'Checking…';
       const system = h('div', { class: 'qws-card' },
-        row('Cua Driver', cua),
+        row('CUA Driver', cua),
         row('PowerToys Workspaces', state.layoutLauncher ? 'Installed — used by Reset layout' : 'Not found — Reset layout is unavailable'));
 
       const sections = workspaceIds(state).map(id => {
@@ -1353,7 +1364,7 @@ function mount(api) {
                 onclick: () => run(view, errorSlot, () => resetLayout(id))
               }, icon('layout'), 'Reset layout'))));
       });
-      view.replaceChildren(head, system, ...sections);
+      view.replaceChildren(head, ...sections, system);
     }
 
     const unsubscribe = subscribe(paint);

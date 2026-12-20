@@ -4,6 +4,8 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Windows.Forms;
+using System.Reflection;
 using Quartz.WorkspaceSwitcher;
 
 class DesktopLayout
@@ -11,6 +13,13 @@ class DesktopLayout
     static void Check(bool ok, string message)
     {
         if (!ok) throw new Exception(message);
+    }
+
+    static void Click(PipDock dock, int x, int y)
+    {
+        var e = new MouseEventArgs(MouseButtons.Left, 1, x, y, 0);
+        foreach (string method in new[] { "OnMouseMove", "OnMouseDown", "OnMouseUp" })
+            typeof(PipDock).GetMethod(method, BindingFlags.NonPublic | BindingFlags.Instance).Invoke(dock, new object[] { e });
     }
 
     [STAThread]
@@ -86,9 +95,92 @@ class DesktopLayout
                         if (preview != null) image.Save(Path.Combine(preview, (dark ? "dark" : "light") + (int)(scale * 100) + ".png"));
                     }
                 }
+                if (scale == 1)
+                {
+                    string action = "";
+                    dock.BringRequested += id => action = "bring " + id;
+                    dock.OpenRequested += id => action = "view " + id;
+                    dock.ToggleRequested += id => action = "toggle " + id;
+                    Click(dock, 310, 94);
+                    Check(action == "bring " + spaces[0].Id, "Bring action");
+                    Click(dock, 346, 94);
+                    Check(action == "toggle " + spaces[0].Id, "Resume action");
+                    Click(dock, 88, 94);
+                    Check(action == "view " + spaces[0].Id, "View action");
+                    Click(dock, 310, 246);
+                    Check(action == "view " + spaces[2].Id, "Offline workspace cannot bring");
+                    using (var mark = new SelectionMark())
+                    {
+                        Glass.Motion = true;
+                        Check(mark.Place(dock.Handle, new Rectangle(4, 56, 3, 24), Glass.Accent), "Windows Composition attach");
+                        Check(mark.Place(dock.Handle, new Rectangle(4, 132, 3, 24), Glass.Accent), "Spring transition");
+                        mark.Hide();
+                        Application.DoEvents();
+                        Console.WriteLine("Windows Composition attached, moved and hid the indicator.");
+                    }
+                }
                 Glass.ApplyPalette(true, true, true, Color.Purple);
-                Check(!Glass.Transparent && Glass.TextPrimary == SystemColors.WindowText, "Contrast override failed");
+                Check(!Glass.Motion && !Glass.Transparent && Glass.TextPrimary == SystemColors.WindowText, "Contrast override failed");
+                dock.RefreshTheme();
+                using (var image = new Bitmap(dock.Width, dock.Height))
+                {
+                    dock.DrawToBitmap(image, dock.ClientRectangle);
+                    Check(image.GetPixel(3,3).ToArgb() == SystemColors.Window.ToArgb(), "Contrast surface ignored");
+                }
                 Glass.Refresh();
+            }
+            using (var pill = new TakeoverPill())
+            using (var overlay = new OverlayForm(store, new TakeoverManager(store, pill)))
+            {
+                overlay.EnsureHandle();
+                overlay.ClientSize = new Size(1024, 640);
+                var flags = BindingFlags.NonPublic | BindingFlags.Instance;
+                var form = typeof(OverlayForm);
+                var watch = (Stopwatch)form.GetField("openWatch", flags).GetValue(overlay);
+                var selection = (SelectionMark)form.GetField("selection",flags).GetValue(overlay);
+                watch.Start();
+                form.GetField("currentId", flags).SetValue(overlay, store.Load()[0].Id);
+                form.GetField("currentBounds", flags).SetValue(overlay, new Rectangle(0,0,1280,720));
+                form.GetMethod("SetSpaces",flags).Invoke(overlay, new object[] { store.Load() });
+                foreach (bool dark in new[] { false, true })
+                {
+                    Glass.ApplyPalette(dark, false, false, Color.DodgerBlue);
+                    overlay.RefreshTheme();
+                    using (var image = new Bitmap(1024,640,System.Drawing.Imaging.PixelFormat.Format32bppRgb))
+                    using (var g = Graphics.FromImage(image))
+                    {
+                        using (var context = new BufferedGraphicsContext())
+                        using (var buffer = context.Allocate(g, overlay.ClientRectangle))
+                        {
+                            buffer.Graphics.Clear(Glass.Canvas);
+                            form.GetMethod("PaintSegments",flags).Invoke(overlay,new object[] {buffer.Graphics});
+                            if (watch.IsRunning)
+                            {
+                                Check(!selection.Attached, "Composition blocked first paint");
+                                watch.Reset();
+                            }
+                            else if (Glass.Motion) Check(selection.Attached, "Missing rest-state composition");
+                            form.GetMethod("PaintBottomRow",flags).Invoke(overlay,new object[] {buffer.Graphics});
+                            buffer.Render(g);
+                        }
+                        Rectangle top = (Rectangle)form.GetField("topPill",flags).GetValue(overlay);
+                        Rectangle bottom = (Rectangle)form.GetField("bottomRow",flags).GetValue(overlay);
+                        Rectangle frame = (Rectangle)form.GetField("viewport",flags).GetValue(overlay);
+                        Check(top.Bottom < frame.Top && bottom.Top > frame.Bottom, "Controls overlap the preview");
+                        string preview = Environment.GetEnvironmentVariable("AW_THEME_PREVIEW");
+                        if (preview != null)
+                        {
+                            using (var strip = new Bitmap(1024,160))
+                            using (var canvas = Graphics.FromImage(strip))
+                            {
+                                canvas.Clear(Glass.Canvas);
+                                canvas.DrawImage(image,new Rectangle(0,0,1024,80),new Rectangle(0,top.Top - 18,1024,80),GraphicsUnit.Pixel);
+                                canvas.DrawImage(image,new Rectangle(0,80,1024,80),new Rectangle(0,bottom.Top - 18,1024,80),GraphicsUnit.Pixel);
+                                strip.Save(Path.Combine(preview,dark ? "controls-dark.png" : "controls-light.png"));
+                            }
+                        }
+                    }
+                }
             }
             Check(Direct.Painted, "Direct2D rendering did not run");
             Console.WriteLine("Dock light, dark and contrast checks passed.");
