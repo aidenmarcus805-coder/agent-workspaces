@@ -3387,18 +3387,17 @@ namespace Quartz.WorkspaceSwitcher
             menu.Items.CopyTo(previous, 0);
             menu.Items.Clear();
             foreach (ToolStripItem item in previous) item.Dispose();
+            AddMenuItem(menu, dock.Visible ? "Hide dock" : "Show dock", delegate { ToggleDock(); });
+            if (takeover.Active) AddMenuItem(menu, "Return to workspace", delegate { overlay.GoMain(); });
             foreach (WorkspaceInfo ws in state.Load())
             {
+                menu.Items.Add(new ToolStripSeparator());
                 string id = ws.Id;
                 string label = ws.Label.Replace("&", "&&");
-                AddMenuItem(menu, "View " + label, delegate { overlay.GoWorkspace(id); });
-                if (ws.Connected) AddMenuItem(menu, "Bring from " + label, delegate { overlay.PickWindow(id); });
-                AddMenuItem(menu, "Rename " + label, delegate { RenameWorkspace(id); });
+                AddMenuItem(menu, label, delegate { overlay.GoWorkspace(id); });
+                if (ws.Connected) AddMenuItem(menu, "Bring window to Main...", delegate { overlay.PickWindow(id); }, true);
+                AddMenuItem(menu, "Rename...", delegate { RenameWorkspace(id); }, true);
             }
-            menu.Items.Add(new ToolStripSeparator());
-            AddMenuItem(menu, "Return to workspace", delegate { overlay.GoMain(); });
-            menu.Items.Add(new ToolStripSeparator());
-            AddMenuItem(menu, dock.Visible ? "Hide dock" : "Show dock", delegate { ToggleDock(); });
             menu.Items.Add(new ToolStripSeparator());
             AddMenuItem(menu, "Exit", delegate { OnExitRequested(); });
         }
@@ -3567,7 +3566,7 @@ namespace Quartz.WorkspaceSwitcher
             dock.ShowDock();
         }
 
-        // Dock status dot: pause / resume, or end a takeover.
+        // Dock action: pause / resume, or end a takeover.
         void ToggleAgent(string id)
         {
             WorkspaceInfo ws = StateStore.Find(state.Load(), id);
@@ -3750,11 +3749,11 @@ namespace Quartz.WorkspaceSwitcher
             base.Dispose(disposing);
         }
 
-        static void AddMenuItem(ContextMenuStrip menu, string text, EventHandler onClick)
+        static void AddMenuItem(ContextMenuStrip menu, string text, EventHandler onClick, bool secondary = false)
         {
             ToolStripMenuItem item = new ToolStripMenuItem(text);
             item.ForeColor = GlassMenuRenderer.TextColor;
-            item.Padding = new Padding(6, 5, 6, 5);
+            item.Padding = new Padding(secondary ? 20 : 6, 5, 6, 5);
             item.Click += onClick;
             menu.Items.Add(item);
         }
@@ -4143,7 +4142,7 @@ namespace Quartz.WorkspaceSwitcher
             // Below: bring a window to Main or control it in place.
             int btnW = Glass.MeasureWidth("Take control", buttonFont) + S(Glass.ChromePadX) * 2;
             int bringW = Glass.MeasureWidth("Bring to Main", buttonFont) + S(Glass.ChromePadX) * 2;
-            int buttonGap = S(Glass.InlineGap) * 2;
+            int buttonGap = S(1);
             int rowY = Math.Min(h - edge - chromeH, viewport.Bottom + gap);
             int firstX = viewport.Left + (viewport.Width - bringW - buttonGap - btnW) / 2;
             bringRect = new Rectangle(firstX, rowY, bringW, chromeH);
@@ -4763,12 +4762,16 @@ namespace Quartz.WorkspaceSwitcher
         {
             Rectangle pill = topPill;
             pill.Offset(0, slide);
-            PaintSurface(g, pill, Glass.ChromeFill, Color.Empty, a, now, animating);
+            PaintSurface(g, pill, Glass.ChromeFill, a, now, animating);
 
             RectangleF active = CurrentPill(now);
             active.Y += slide;
+            if (!Glass.Contrast)
+            {
+                active = new RectangleF(active.X + active.Width / 2 - S(10), pill.Bottom - S(5), S(20), S(3));
+            }
             using (GraphicsPath p = Glass.RoundedPath(active, S(Glass.CardRadius - Glass.ChromeInset)))
-            using (SolidBrush b = new SolidBrush(Fade(Glass.Selection, a)))
+            using (SolidBrush b = new SolidBrush(Fade(Glass.Contrast ? Glass.Selection : Glass.Accent, a)))
             {
                 g.FillPath(b, p);
             }
@@ -4811,31 +4814,39 @@ namespace Quartz.WorkspaceSwitcher
                 int h = bottomRow.Height;
                 int width = Math.Min(bottomRow.Width, Glass.MeasureWidth(text, messageFont) + S(Glass.ChromePadX) * 2);
                 Rectangle label = new Rectangle(bottomRow.Left + (bottomRow.Width - width) / 2, bottomRow.Top + slide, width, h);
-                PaintSurface(g, label, Glass.ChromeFill, Color.Empty, a, now, animating);
+                PaintSurface(g, label, Glass.ChromeFill, a, now, animating);
                 Glass.DrawText(g, text, messageFont, Fade(notice != null ? Glass.TextPrimary : Glass.TextSecondaryHover, a), label, StringAlignment.Center);
                 return;
             }
             if (!ShowsControlButton()) return;
 
-            PaintWindowAction(g, bringRect, "Bring to Main", HIT_BRING, now, slide, a, animating);
-            PaintWindowAction(g, takeOverRect, "Take control", HIT_TAKEOVER, now, slide, a, animating);
+            Rectangle bar = Rectangle.Union(bringRect, takeOverRect);
+            bar.Offset(0, slide);
+            PaintSurface(g, bar, Glass.ChromeFill, a, now, animating);
+            using (Pen line = new Pen(Fade(Glass.Border, a)))
+                g.DrawLine(line, bringRect.Right, bar.Top + S(9), bringRect.Right, bar.Bottom - S(9));
+            PaintWindowAction(g, bringRect, "Bring to Main", HIT_BRING, slide, a);
+            PaintWindowAction(g, takeOverRect, "Take control", HIT_TAKEOVER, slide, a);
         }
 
-        void PaintWindowAction(Graphics g, Rectangle r, string title, int hit, long now, int slide, double a, bool animating)
+        void PaintWindowAction(Graphics g, Rectangle r, string title, int hit, int slide, double a)
         {
             r.Offset(0, slide);
             bool hover = hoverHit == hit;
             bool pressed = hover && pressHit == hit;
-            Color fill = pressed ? Glass.ChromeFillPressed : (hover ? Glass.ChromeFillHover : Glass.ChromeFill);
-            Color tint = pressed ? Glass.CardPressed : (hover ? Glass.CardHover : Color.Empty);
-            PaintSurface(g, r, fill, tint, a, now, animating);
+            if (hover)
+            {
+                using (GraphicsPath shape = Glass.RoundedPath(Rectangle.Inflate(r, -S(4), -S(4)), S(6)))
+                using (SolidBrush fill = new SolidBrush(Fade(pressed ? Glass.ChromeFillPressed : Glass.ChromeFillHover, a)))
+                    g.FillPath(fill, shape);
+            }
             Glass.DrawText(g, title, buttonFont, Fade(Glass.Contrast && (hover || pressed) ? Glass.SelectedText : Glass.TextPrimary, a), r, StringAlignment.Center);
         }
 
         // A card: cut out to the window's Mica, the backdrop kept outside its
         // anti-aliased corners and, while the chrome fades, showing through
         // inside in proportion. Painted glass where there is no Mica.
-        void PaintSurface(Graphics g, Rectangle r, Color fill, Color tint, double a, long now, bool animating)
+        void PaintSurface(Graphics g, Rectangle r, Color fill, double a, long now, bool animating)
         {
             float radius = S(Glass.CardRadius);
             if (!mica)
@@ -4886,13 +4897,6 @@ namespace Quartz.WorkspaceSwitcher
                 {
                     g.FillPath(sheen, shape);
                     g.DrawPath(rim, shape);
-                }
-                if (tint.A > 0)
-                {
-                    using (SolidBrush b = new SolidBrush(Fade(tint, a)))
-                    {
-                        g.FillPath(b, shape);
-                    }
                 }
                 g.Restore(saved);
             }
@@ -5920,7 +5924,7 @@ namespace Quartz.WorkspaceSwitcher
     }
 
     // Ctrl+Alt+P: always-on-top corner strip with a live thumbnail of each
-    // workspace. Click a tile to Peek; click its status dot to pause / resume.
+    // workspace. Click a row to view or use the trailing action to pause or resume.
     class PipDock : Form
     {
         public event Action<string> OpenRequested;
@@ -5930,20 +5934,31 @@ namespace Quartz.WorkspaceSwitcher
 
         readonly float dpi;
         readonly Font captionFont;
+        readonly Font nameFont;
+        readonly Font headingFont;
+        Rectangle closeButton;
+        bool closingHover;
+        string pressedId;
+        bool pressedAction;
+        bool pressedClose;
+        readonly List<Rectangle> rows = new List<Rectangle>();
+        readonly ToolTip hints = new ToolTip();
         readonly WinTimer syncTimer = new WinTimer();
         readonly List<ThumbSet> thumbs = new List<ThumbSet>();
         readonly List<Rectangle> tiles = new List<Rectangle>();
-        readonly List<Rectangle> dots = new List<Rectangle>();
+        readonly List<Rectangle> actions = new List<Rectangle>();
         List<WorkspaceInfo> spaces = new List<WorkspaceInfo>();
         Dictionary<string, ActivityInfo> activity = new Dictionary<string, ActivityInfo>(StringComparer.OrdinalIgnoreCase);
         // Rounded wallpaper under each tile (parallel to tiles; null until painted).
         readonly List<Bitmap> tileBases = new List<Bitmap>();
         int hover = -1;
-        bool hoverDot;
+        bool hoverAction;
         // The dock is Mica; false: painted Surface.
         bool mica;
 
-        public PipDock()
+        public PipDock() : this(0) { }
+
+        internal PipDock(float previewScale)
         {
             Text = "Agent Workspaces Dock";
             FormBorderStyle = FormBorderStyle.None;
@@ -5955,9 +5970,13 @@ namespace Quartz.WorkspaceSwitcher
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
             using (Graphics screen = Graphics.FromHwnd(IntPtr.Zero))
             {
-                dpi = screen.DpiX / 96f;
+                dpi = previewScale > 0 ? previewScale : screen.DpiX / 96f;
             }
-            captionFont = Glass.PickFont(Glass.TextFamilies, Glass.CaptionPt);
+            float fontScale = previewScale > 0 ? previewScale : 1f;
+            captionFont = Glass.PickFont(Glass.TextFamilies, 9f * fontScale);
+            nameFont = Glass.PickFont(Glass.TextSemiboldFamilies, 10.5f * fontScale);
+            headingFont = Glass.PickFont(Glass.TextSemiboldFamilies, 11.5f * fontScale);
+            hints.InitialDelay = 450;
 
             syncTimer.Interval = 200;
             syncTimer.Tick += delegate { SyncThumbs(); };
@@ -6046,30 +6065,33 @@ namespace Quartz.WorkspaceSwitcher
             ClearThumbs();
             thumbs.Clear();
             tiles.Clear();
-            dots.Clear();
+            actions.Clear();
             ReleaseTileBases();
             tileBases.Clear();
 
+            rows.Clear();
             int n = Math.Max(1, spaces.Count);
-            int pad = S(3 * Glass.Unit);
-            int tileW = S(52 * Glass.Unit);
             Rectangle wa = Screen.PrimaryScreen.WorkingArea;
             int edge = S(Glass.Edge);
-            tileW = Math.Max(S(64), Math.Min(tileW, (wa.Width - edge * 2 - (n + 1) * pad) / n));
-            double aspect = spaces.Count > 0 ? spaces[0].Bounds.Height / (double)spaces[0].Bounds.Width : 9.0 / 16;
-            int tileH = (int)Math.Round(tileW * Math.Max(0.5, Math.Min(0.8, aspect)));
-            int footer = S(9 * Glass.Unit);
-            int width = pad * 2 + n * tileW + (n - 1) * pad;
-            int height = pad + tileH + footer;
+            int pad = S(7);
+            int header = S(42);
+            int rowH = S(66);
+            int perColumn = Math.Max(1, (wa.Height - edge * 2 - pad * 2 - header) / rowH);
+            int columns = (n + perColumn - 1) / perColumn;
+            int rowW = Math.Min(S(312), (wa.Width - edge * 2 - pad * 2) / columns);
+            int height = header + pad * 2 + Math.Min(n, perColumn) * rowH;
+            int width = pad * 2 + columns * rowW;
+            closeButton = new Rectangle(width - S(43), S(9), S(28), S(28));
             Bounds = new Rectangle(wa.Right - width - edge, wa.Bottom - height - edge, width, height);
 
             for (int i = 0; i < spaces.Count; i++)
             {
-                Rectangle tile = new Rectangle(pad + i * (tileW + pad), pad, tileW, tileH);
-                tiles.Add(tile);
-                int d = S(8);
-                // Footer content inset by Unit so each dot groups with its own tile.
-                dots.Add(new Rectangle(tile.Right - d - S(Glass.Unit), tile.Bottom + (footer - d) / 2, d, d));
+                Rectangle row = new Rectangle(pad + (i / perColumn) * rowW, header + pad + (i % perColumn) * rowH, rowW, rowH);
+                rows.Add(row);
+                int previewW = Math.Min(S(88), rowW / 3);
+                int previewH = S(50);
+                tiles.Add(new Rectangle(row.Left + S(9), row.Top + (rowH - previewH) / 2, previewW, previewH));
+                actions.Add(new Rectangle(row.Right - S(40), row.Top + (rowH - S(32)) / 2, S(32), S(32)));
                 thumbs.Add(new ThumbSet(Handle));
                 tileBases.Add(null);
             }
@@ -6140,81 +6162,114 @@ namespace Quartz.WorkspaceSwitcher
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
             g.TextRenderingHint = mica ? TextRenderingHint.AntiAliasGridFit : TextRenderingHint.ClearTypeGridFit;
 
+            Glass.DrawText(g, "Workspaces", headingFont, Glass.TextPrimary,
+                new Rectangle(S(17), 0, closeButton.Left - S(20), S(46)), StringAlignment.Near);
+            if (closingHover)
+                using (SolidBrush fill = new SolidBrush(pressedClose ? Glass.ChromeFillPressed : Glass.Selection)) g.FillEllipse(fill, closeButton);
+            using (Pen pen = new Pen(closingHover ? Glass.SelectedText : Glass.TextSecondary, 1.55f * dpi))
+            {
+                pen.StartCap = pen.EndCap = LineCap.Round;
+                int cx = closeButton.Left + closeButton.Width / 2;
+                int cy = closeButton.Top + closeButton.Height / 2;
+                int d = S(4);
+                g.DrawLine(pen, cx - d, cy - d, cx + d, cy + d);
+                g.DrawLine(pen, cx - d, cy + d, cx + d, cy - d);
+            }
+            if (spaces.Count == 0)
+                Glass.DrawText(g, "No workspaces connected", nameFont, Glass.TextSecondary,
+                    new Rectangle(S(17), S(44), ClientSize.Width - S(34), S(62)), StringAlignment.Center);
             for (int i = 0; i < tiles.Count && i < spaces.Count; i++)
             {
                 WorkspaceInfo ws = spaces[i];
-                Rectangle img = TileView(i).Target;
-                if (ws.Connected)
+                Rectangle row = rows[i];
+                Rectangle tile = ws.Connected ? TileView(i).Target : tiles[i];
+                bool hot = hover == i;
+                bool down = hot && pressedId == ws.Id && pressedAction == hoverAction;
+                if (hot)
                 {
-                    Bitmap tileBase = TileBase(i, img.Size);
-                    if (tileBase != null) g.DrawImage(tileBase, img);
+                    using (GraphicsPath shape = Glass.RoundedPath(row, S(8)))
+                    using (SolidBrush fill = new SolidBrush(down ? Glass.ChromeFillPressed : Glass.ChromeFillHover)) g.FillPath(fill, shape);
+                }
+                Rectangle img = tile;
+                using (GraphicsPath frame = Glass.RoundedPath(tile, S(5)))
+                using (SolidBrush bg = new SolidBrush(Glass.Canvas))
+                {
+                    g.FillPath(bg, frame);
+                    if (ws.Connected)
+                    {
+                        GraphicsState clip = g.Save();
+                        g.SetClip(frame, CombineMode.Intersect);
+                        g.DrawImage(TileBase(i, img.Size), img);
+                        g.Restore(clip);
+                    }
+                    else
+                    {
+                        int x = tile.Left + tile.Width / 2, y = tile.Top + tile.Height / 2;
+                        using (Pen pen = new Pen(Glass.TextTertiary, 1.5f * dpi))
+                        {
+                            g.DrawRectangle(pen, x - S(10), y - S(8), S(20), S(13));
+                            g.DrawLine(pen, x - S(5), y + S(8), x + S(5), y + S(8));
+                            g.DrawLine(pen, x - S(12), y - S(11), x + S(12), y + S(11));
+                        }
+                    }
+                }
+                string state = !ws.Connected ? "offline" : ws.Status == "active" ? Effective(ws.Id) : ws.Status;
+                string meta = state == "offline" ? "Offline" : state == "busy" ? "Working" :
+                    state == "waiting" ? "Waiting" : state == "paused" ? "Paused" :
+                    state == "takeover" ? "In your control" : "Idle";
+                Color ink = hot && Glass.Contrast ? Glass.SelectedText : Glass.TextPrimary;
+                Color muted = hot && Glass.Contrast ? ink : Glass.TextSecondary;
+                int left = tiles[i].Right + S(14);
+                int center = row.Top + row.Height / 2;
+                int room = Math.Max(1, actions[i].Left - left - S(5));
+                Glass.DrawText(g, ws.Label, nameFont, ink, new Rectangle(left, center - S(21), room, S(22)), StringAlignment.Near);
+                Color signal = state == "busy" ? Glass.Accent : state == "paused" || state == "waiting" ?
+                    Glass.Paused : state == "takeover" ? Glass.Takeover : Glass.TextTertiary;
+                using (SolidBrush brush = new SolidBrush(Glass.Contrast ? ink : signal))
+                    g.FillEllipse(brush, left + S(1), center + S(8), S(6), S(6));
+                Glass.DrawText(g, meta, captionFont, muted, new Rectangle(left + S(13), center + S(1), room, S(20)), StringAlignment.Near);
+                if (ws.Connected) PaintAction(g, actions[i], ws.Status, hot && hoverAction, muted);
+            }
+        }
+
+        void PaintAction(Graphics g, Rectangle action, string status, bool hot, Color ink)
+        {
+            int x = action.Left + action.Width / 2, y = action.Top + action.Height / 2;
+            if (hot && pressedAction) action.Inflate(-S(2), -S(2));
+            if (hot)
+            {
+                using (SolidBrush fill = new SolidBrush(Glass.Selection)) g.FillEllipse(fill, action);
+                ink = Glass.SelectedText;
+            }
+            using (Pen pen = new Pen(ink, 1.8f * dpi))
+            {
+                pen.StartCap = pen.EndCap = LineCap.Round;
+                if (status == "paused")
+                {
+                    using (SolidBrush fill = new SolidBrush(ink))
+                        g.FillPolygon(fill, new Point[] { new Point(x-S(4),y-S(6)), new Point(x+S(6),y), new Point(x-S(4),y+S(6)) });
+                }
+                else if (status == "takeover")
+                {
+                    g.DrawLines(pen, new Point[] { new Point(x+S(5),y-S(5)), new Point(x+S(5),y+S(2)), new Point(x-S(6),y+S(2)) });
+                    g.DrawLines(pen, new Point[] { new Point(x-S(2),y-S(2)), new Point(x-S(6),y+S(2)), new Point(x-S(2),y+S(6)) });
                 }
                 else
                 {
-                    using (SolidBrush bg = new SolidBrush(Glass.Canvas)) g.FillRectangle(bg, img);
-                    int x = img.Left + img.Width / 2, y = img.Top + img.Height / 2;
-                    using (Pen pen = new Pen(Glass.TextSecondary, S(2)))
-                    using (GraphicsPath frame = Glass.RoundedPath(new RectangleF(x - S(13), y - S(10), S(26), S(17)), S(3)))
-                    {
-                        g.DrawPath(pen, frame);
-                        g.DrawLine(pen, x - S(6), y + S(11), x + S(6), y + S(11));
-                        g.DrawLine(pen, x - S(16), y - S(14), x + S(16), y + S(14));
-                    }
+                    for (int side = -1; side <= 1; side += 2)
+                        g.DrawLine(pen, x + side*S(3), y-S(5), x + side*S(3), y+S(5));
                 }
-                using (Pen outline = new Pen(hover == i ? Glass.Accent : Glass.Border, hover == i ? 2 : 1))
-                    g.DrawRectangle(outline, Rectangle.Inflate(img, 1, 1));
-
-                string state = ws.Status == "active" ? Effective(ws.Id) : ws.Status;
-                string meta = !ws.Connected ? "Offline" : state == "busy" ? "Working" : state == "waiting" ? "Waiting" : state == "paused" ? "Paused" : state == "takeover" ? "Taken over" : Glass.Contrast ? "Active" : "";
-                Rectangle d = dots[i];
-                int footerTop = tiles[i].Bottom;
-                int footerH = ClientSize.Height - footerTop;
-                int gap = S(Glass.InlineGap);
-                int labelW = Glass.MeasureWidth(ws.Label, captionFont) + S(2);
-                int labelX = tiles[i].X + S(Glass.Unit);
-                int metaWidth = meta.Length == 0 ? 0 : Glass.MeasureWidth(meta, captionFont) + gap + S(2);
-                int room = d.Left - labelX - gap;
-                if (room - metaWidth < S(38)) metaWidth = 0;
-                Rectangle labelRect = new Rectangle(labelX, footerTop, Math.Min(labelW, Math.Max(1, room - metaWidth)), footerH);
-                Glass.DrawText(g, ws.Label, captionFont, hover == i ? Glass.TextPrimary : Glass.TextSecondary, labelRect, StringAlignment.Near);
-                if (metaWidth > 0)
-                {
-                    Rectangle metaRect = Rectangle.FromLTRB(labelRect.Right + gap, footerTop, d.Left - gap, footerTop + footerH);
-                    if (metaRect.Width > S(20)) Glass.DrawText(g, meta, captionFont, Glass.TextTertiary, metaRect, StringAlignment.Far);
-                }
-                PaintDot(g, d, ws.Connected ? state : "offline", hover == i && hoverDot);
             }
         }
 
-        void PaintDot(Graphics g, Rectangle d, string status, bool hot)
+        int HitTest(Point p, out bool onAction)
         {
-            Color color = status == "offline" ? Glass.TextTertiary : status == "busy" ? Glass.Accent : status == "takeover" ? Glass.Takeover : status == "paused" ? Glass.Paused : Glass.Active;
-            if (hot)
+            onAction = false;
+            for (int i = 0; i < rows.Count && i < spaces.Count; i++)
             {
-                using (SolidBrush halo = new SolidBrush(Glass.Selection))
-                {
-                    g.FillEllipse(halo, d.X - S(4), d.Y - S(4), d.Width + S(8), d.Height + S(8));
-                }
-            }
-            using (SolidBrush b = new SolidBrush(color))
-            {
-                g.FillEllipse(b, d);
-            }
-        }
-
-        // Returns the tile index under p; onDot is true over its status dot.
-        int HitTest(Point p, out bool onDot)
-        {
-            onDot = false;
-            for (int i = 0; i < tiles.Count; i++)
-            {
-                if (Rectangle.Inflate(dots[i], S(6), S(6)).Contains(p))
-                {
-                    onDot = true;
-                    return i;
-                }
-                Rectangle area = Rectangle.FromLTRB(tiles[i].Left, tiles[i].Top, tiles[i].Right, ClientSize.Height);
-                if (area.Contains(p)) return i;
+                if (!rows[i].Contains(p)) continue;
+                onAction = spaces[i].Connected && actions[i].Contains(p);
+                return i;
             }
             return -1;
         }
@@ -6222,12 +6277,22 @@ namespace Quartz.WorkspaceSwitcher
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
-            bool onDot;
-            int hit = HitTest(e.Location, out onDot);
-            if (hit == hover && onDot == hoverDot) return;
+            bool onAction;
+            int hit = HitTest(e.Location, out onAction);
+            bool overClose = closeButton.Contains(e.Location);
+            if (hit == hover && onAction == hoverAction && overClose == closingHover) return;
+            closingHover = overClose;
             hover = hit;
-            hoverDot = onDot;
-            Cursor = hit >= 0 ? Cursors.Hand : Cursors.Default;
+            hoverAction = onAction;
+            string tip = closingHover ? "Hide dock" : null;
+            if (hit >= 0)
+            {
+                WorkspaceInfo ws = spaces[hit];
+                string action = ws.Status == "takeover" ? "Return to " : ws.Status == "paused" ? "Resume " : "Pause ";
+                tip = (onAction ? action : "View ") + ws.Label;
+            }
+            hints.SetToolTip(this, tip);
+            Cursor = hit >= 0 || closingHover ? Cursors.Hand : Cursors.Default;
             Invalidate();
         }
 
@@ -6235,8 +6300,19 @@ namespace Quartz.WorkspaceSwitcher
         {
             base.OnMouseLeave(e);
             hover = -1;
-            hoverDot = false;
+            closingHover = false;
+            hoverAction = false;
             Cursor = Cursors.Default;
+            Invalidate();
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            pressedClose = closeButton.Contains(e.Location);
+            int hit = HitTest(e.Location, out pressedAction);
+            pressedId = hit < 0 ? null : spaces[hit].Id;
             Invalidate();
         }
 
@@ -6244,12 +6320,17 @@ namespace Quartz.WorkspaceSwitcher
         {
             base.OnMouseUp(e);
             if (e.Button != MouseButtons.Left) return;
-            bool onDot;
-            int hit = HitTest(e.Location, out onDot);
-            if (hit < 0 || hit >= spaces.Count) return;
-            string id = spaces[hit].Id;
-            Action<string> handler = onDot ? ToggleRequested : OpenRequested;
-            if (handler != null) handler(id);
+            bool onAction;
+            int hit = HitTest(e.Location, out onAction);
+            bool activate = hit >= 0 && spaces[hit].Id == pressedId && onAction == pressedAction;
+            bool close = pressedClose && closeButton.Contains(e.Location);
+            pressedId = null;
+            pressedAction = pressedClose = false;
+            Invalidate();
+            if (close) { HideDock(); return; }
+            if (!activate) return;
+            Action<string> handler = onAction ? ToggleRequested : OpenRequested;
+            if (handler != null) handler(spaces[hit].Id);
         }
 
         protected override void Dispose(bool disposing)
@@ -6260,6 +6341,9 @@ namespace Quartz.WorkspaceSwitcher
                 ClearThumbs();
                 ReleaseTileBases();
                 captionFont.Dispose();
+                nameFont.Dispose();
+                headingFont.Dispose();
+                hints.Dispose();
             }
             base.Dispose(disposing);
         }
@@ -6273,7 +6357,7 @@ namespace Quartz.WorkspaceSwitcher
         public static bool Dark, Contrast, Transparent;
         public static Color Canvas, TextPrimary, TextSecondaryHover, TextSecondary, TextTertiary;
         public static Color Accent, Active, Paused, Takeover, Selection, SelectedText, Border;
-        public static Color ChromeFill, ChromeFillHover, ChromeFillPressed, CardHover, CardPressed, Veil;
+        public static Color ChromeFill, ChromeFillHover, ChromeFillPressed, Veil;
 
         static Glass() { Refresh(); }
 
@@ -6300,18 +6384,16 @@ namespace Quartz.WorkspaceSwitcher
             Contrast = contrast;
             Dark = contrast ? SystemColors.Window.GetBrightness() < 0.5f : dark;
             Transparent = transparent && !contrast;
-            Canvas = contrast ? SystemColors.Window : Mix(dark ? Color.FromArgb(15,17,23) : Color.FromArgb(245,247,251), accent, 6);
+            Canvas = contrast ? SystemColors.Window : Mix(dark ? Color.FromArgb(12,13,17) : Color.FromArgb(246,247,250), accent, 3);
             TextPrimary = contrast ? SystemColors.WindowText : dark ? Color.FromArgb(248,249,252) : Color.FromArgb(21,26,36);
             Accent = contrast ? SystemColors.Highlight : Mix(accent, dark ? Color.White : Color.Black, dark ? 43 : 40);
-            ChromeFill = contrast ? Canvas : Mix(Canvas, dark ? Color.White : Color.WhiteSmoke, dark ? 8 : 52);
+            ChromeFill = contrast ? Canvas : Mix(Canvas, dark ? Color.White : Color.WhiteSmoke, dark ? 7 : 52);
             TextSecondaryHover = contrast ? TextPrimary : Mix(TextPrimary, ChromeFill, 9);
             TextSecondary = contrast ? TextPrimary : Mix(TextPrimary, ChromeFill, 20);
             TextTertiary = contrast ? TextPrimary : Mix(TextPrimary, ChromeFill, 31);
             Border = contrast ? TextPrimary : Mix(ChromeFill, TextPrimary, dark ? 20 : 15);
             Selection = contrast ? SystemColors.Highlight : Mix(ChromeFill, Accent, dark ? 29 : 16);
             SelectedText = contrast ? SystemColors.HighlightText : TextPrimary;
-            CardHover = Color.FromArgb(32, Accent);
-            CardPressed = Color.FromArgb(50, Accent);
             ChromeFillHover = contrast ? Selection : Mix(ChromeFill, Accent, 12);
             ChromeFillPressed = contrast ? Selection : Mix(ChromeFill, Accent, 20);
             Veil = contrast ? Canvas : Mix(Canvas, accent, dark ? 14 : 10);
@@ -6327,8 +6409,8 @@ namespace Quartz.WorkspaceSwitcher
             g.Clear(mica ? Color.Transparent : ChromeFill);
             g.CompositingMode = CompositingMode.SourceOver;
             if (Contrast) return;
-            using (LinearGradientBrush tint = new LinearGradientBrush(bounds, Color.FromArgb(mica ? 30 : 22, Accent),
-                Color.FromArgb(0, Accent), 26f)) g.FillRectangle(tint, bounds);
+            using (LinearGradientBrush tint = new LinearGradientBrush(bounds, Color.FromArgb(mica ? 32 : 16, Accent),
+                Color.FromArgb(0, Accent), 58f)) g.FillRectangle(tint, bounds);
             using (Pen edge = new Pen(Color.FromArgb(Dark ? 43 : 155, Color.White)))
                 g.DrawLine(edge, 0, 0, bounds.Width, 0);
         }

@@ -53,14 +53,21 @@ class DesktopLayout
             var restored = StateStore.Find(store.Load(), target.Id);
             Check(restored.Connected && restored.Label == target.Label && restored.Display == screen.DeviceName, "Lost stable identity");
             Check(store.Load().Count == 4 && !store.SyncDisplays(screens), "Unstable display sync");
-            using (PipDock dock = new PipDock())
+            foreach (float scale in new float[] { 1f, 1.5f, 2f })
+            using (PipDock dock = new PipDock(scale))
             {
                 var spaces = store.Load();
+                foreach (WorkspaceInfo space in spaces) space.Bounds = new Rectangle(space.Bounds.Location, new Size(1920, 1080));
+                spaces[0].Label = "Mobile QA";
                 spaces[0].Status = "paused";
+                spaces[1].Label = "Studio";
+                spaces[3].Label = "Web preview";
                 spaces[1].Status = "takeover";
                 spaces[2].Connected = false;
                 spaces[2].Label = "Long workspace name for testing";
-                dock.SetData(spaces, new Dictionary<string, ActivityInfo>());
+                dock.SetData(spaces, new Dictionary<string, ActivityInfo> {
+                    { spaces[3].Id, new ActivityInfo { State = "busy", At = StateStore.NowMs() } }
+                });
                 dock.CreateControl();
                 dock.Relayout();
                 foreach (bool dark in new bool[] { true, false })
@@ -74,7 +81,7 @@ class DesktopLayout
                         Color surface = image.GetPixel(4, 4);
                         Check((surface.GetBrightness() < 0.5f) == dark, "Dock palette mismatch");
                         string preview = Environment.GetEnvironmentVariable("AW_THEME_PREVIEW");
-                        if (preview != null) image.Save(Path.Combine(preview, dark ? "dark.png" : "light.png"));
+                        if (preview != null) image.Save(Path.Combine(preview, (dark ? "dark" : "light") + (int)(scale * 100) + ".png"));
                     }
                 }
                 Glass.ApplyPalette(true, true, true, Color.Purple);
