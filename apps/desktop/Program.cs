@@ -539,23 +539,28 @@ namespace Quartz.WorkspaceSwitcher
             catch { return false; }
         }
 
-        public static void ApplyDarkChrome(IntPtr hwnd, int cornerPreference)
+        public static void ApplyChrome(IntPtr hwnd, int cornerPreference)
         {
-            if (!TrySetDwm(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, 1))
+            if (!TrySetDwm(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, Glass.Dark ? 1 : 0))
             {
-                TrySetDwm(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE_OLD, 1);
+                TrySetDwm(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE_OLD, Glass.Dark ? 1 : 0);
             }
             TrySetDwm(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, cornerPreference);
         }
 
-        // Dark chrome plus the native Mica backdrop under the whole client
+        // System chrome plus the native Mica backdrop under the whole client
         // area (Windows 11 22H2+): fully transparent pixels show Mica. False
         // where DWM has no system backdrop; the caller then paints its own.
         // Mica follows the window's active state, so callers keep their
         // frame active (WM_NCACTIVATE) for it not to drop to its flat fill.
         public static bool ApplyMica(IntPtr hwnd, int cornerPreference)
         {
-            ApplyDarkChrome(hwnd, cornerPreference);
+            ApplyChrome(hwnd, cornerPreference);
+            if (!Glass.Transparent)
+            {
+                TrySetDwm(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, 1);
+                return false;
+            }
             if (!TrySetDwm(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_MAINWINDOW)) return false;
             MARGINS sheet = new MARGINS();
             sheet.Left = sheet.Right = sheet.Top = sheet.Bottom = -1;
@@ -3252,7 +3257,7 @@ namespace Quartz.WorkspaceSwitcher
         readonly TakeoverManager takeover;
         readonly PipDock dock;
         readonly NotifyIcon tray;
-        readonly Icon trayIcon;
+        Icon trayIcon;
         readonly ContextMenuStrip menu;
         readonly Font menuFont;
         readonly FileSystemWatcher watcher;
@@ -3292,7 +3297,7 @@ namespace Quartz.WorkspaceSwitcher
             menu.BackColor = GlassMenuRenderer.Surface;
             menu.ForeColor = GlassMenuRenderer.TextColor;
             menu.Padding = new Padding(0, 4, 0, 4);
-            menu.HandleCreated += delegate { Native.ApplyDarkChrome(menu.Handle, Native.DWMWCP_ROUNDSMALL); };
+            menu.HandleCreated += delegate { Native.ApplyChrome(menu.Handle, Native.DWMWCP_ROUNDSMALL); };
             menu.Opening += delegate(object s, System.ComponentModel.CancelEventArgs e) { BuildMenu(); e.Cancel = false; };
             BuildMenu();
             tray.ContextMenuStrip = menu;
@@ -3325,6 +3330,7 @@ namespace Quartz.WorkspaceSwitcher
             }
             SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
             SystemEvents.SessionSwitch += OnSessionSwitch;
+            SystemEvents.UserPreferenceChanged += OnPreferenceChanged;
 
             if (args != null && args.Length > 0)
             {
@@ -3409,6 +3415,15 @@ namespace Quartz.WorkspaceSwitcher
                 dialog.ClientSize = new Size(360, 88);
                 TextBox name = new TextBox { Text = ws.Label, MaxLength = 40, Left = 12, Top = 12, Width = 336 };
                 Button save = new Button { Text = "Save", Left = 272, Top = 48, DialogResult = DialogResult.OK };
+                dialog.BackColor = Glass.ChromeFill;
+                dialog.HandleCreated += delegate { Native.ApplyChrome(dialog.Handle, Native.DWMWCP_ROUND); };
+                name.BackColor = Glass.Canvas;
+                name.ForeColor = Glass.TextPrimary;
+                name.BorderStyle = BorderStyle.FixedSingle;
+                save.FlatStyle = FlatStyle.Flat;
+                save.BackColor = Glass.Selection;
+                save.ForeColor = Glass.SelectedText;
+                save.FlatAppearance.BorderSize = 0;
                 dialog.Controls.Add(name);
                 dialog.Controls.Add(save);
                 dialog.AcceptButton = save;
@@ -3624,7 +3639,31 @@ namespace Quartz.WorkspaceSwitcher
             catch { }
         }
 
-        // Lock, unlock, fast user switching, remote disconnect: Control ends.
+        void OnPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
+        {
+            if (exiting || !overlay.IsHandleCreated) return;
+            try
+            {
+                overlay.BeginInvoke((MethodInvoker)delegate
+                {
+                    if (exiting) return;
+                    Glass.Refresh();
+                    overlay.RefreshTheme();
+                    pill.RefreshTheme();
+                    dock.RefreshTheme();
+                    menu.BackColor = Glass.ChromeFill;
+                    menu.ForeColor = Glass.TextPrimary;
+                    if (menu.IsHandleCreated) Native.ApplyChrome(menu.Handle, Native.DWMWCP_ROUNDSMALL);
+                    menu.Invalidate(true);
+                    Icon previous = trayIcon;
+                    trayIcon = MakeIcon();
+                    tray.Icon = trayIcon;
+                    previous.Dispose();
+                });
+            }
+            catch (InvalidOperationException) { } // The UI can exit during notification.
+        }
+
         void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
         {
             if (exiting) return;
@@ -3659,7 +3698,7 @@ namespace Quartz.WorkspaceSwitcher
             exiting = true;
             try { SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged; }
             catch { }
-            try { SystemEvents.SessionSwitch -= OnSessionSwitch; }
+            try { SystemEvents.UserPreferenceChanged -= OnPreferenceChanged; SystemEvents.SessionSwitch -= OnSessionSwitch; }
             catch { }
             try { if (watcher != null) watcher.Dispose(); }
             catch { }
@@ -3688,7 +3727,7 @@ namespace Quartz.WorkspaceSwitcher
             {
                 try { SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged; }
                 catch { }
-                try { SystemEvents.SessionSwitch -= OnSessionSwitch; }
+                try { SystemEvents.UserPreferenceChanged -= OnPreferenceChanged; SystemEvents.SessionSwitch -= OnSessionSwitch; }
                 catch { }
                 try { if (watcher != null) watcher.Dispose(); }
                 catch { }
@@ -3750,12 +3789,12 @@ namespace Quartz.WorkspaceSwitcher
                 g.PixelOffsetMode = PixelOffsetMode.HighQuality;
                 g.Clear(Color.Transparent);
                 using (GraphicsPath tile = Glass.RoundedPath(new RectangleF(1f, 1f, 30f, 30f), 7f))
-                using (SolidBrush bg = new SolidBrush(Color.FromArgb(255, 30, 31, 36)))
+                using (SolidBrush bg = new SolidBrush(Glass.ChromeFill))
                 {
                     g.FillPath(bg, tile);
                 }
                 using (GraphicsPath screen = Glass.RoundedPath(new RectangleF(7.5f, 9f, 17f, 12f), 2.5f))
-                using (Pen pen = new Pen(Color.FromArgb(255, 236, 238, 242), 2f))
+                using (Pen pen = new Pen(Glass.TextPrimary, 2f))
                 {
                     g.DrawPath(pen, screen);
                 }
@@ -3794,8 +3833,8 @@ namespace Quartz.WorkspaceSwitcher
 
         // The receded frosted glass: full-bleed, blue-tinted.
         const int BackdropTintAlpha = 150;
-        static readonly Color BackdropBase = Color.FromArgb(6, 12, 26);
-        static readonly Color BackdropTint = Color.FromArgb(10, 28, 70);
+        static Color BackdropBase { get { return Glass.Canvas; } }
+        static Color BackdropTint { get { return Glass.Veil; } }
 
         const int HIT_NONE = 0;
         const int HIT_TAKEOVER = 1;
@@ -3980,12 +4019,21 @@ namespace Quartz.WorkspaceSwitcher
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            mica = Native.ApplyMica(Handle, Native.DWMWCP_DONOTROUND);
-            object clear = Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "EnableTransparency", 1);
-            Log.Write(mica
-                ? "cards: native Mica (DWM system backdrop)" + (Equals(clear, 0) ? "; transparency effects are off, so Mica shows its solid fill" : "")
-                : "cards: painted glass (no DWM system backdrop on this build)");
+            RefreshTheme();
             SetAlpha(0.0);
+        }
+
+        public void RefreshTheme()
+        {
+            BackColor = Glass.ChromeFill;
+            if (!IsHandleCreated) return;
+            mica = Native.ApplyMica(Handle, Native.DWMWCP_DONOTROUND);
+            ReleaseBaseCards();
+            if (backdropRest != null) { backdropRest.Dispose(); backdropRest = null; }
+            if (wallpaper != null) { wallpaper.Dispose(); wallpaper = null; }
+            Log.Write("theme: " + (Glass.Contrast ? "contrast" : Glass.Dark ? "dark" : "light") +
+                " material=" + (mica ? "mica" : "opaque") + " accent=" + Glass.Accent);
+            Invalidate();
         }
 
         int S(float px)
@@ -4206,6 +4254,11 @@ namespace Quartz.WorkspaceSwitcher
         void PaintBackdrop(Graphics g, double v, bool animating)
         {
             Rectangle client = ClientRectangle;
+            if (Glass.Contrast)
+            {
+                g.Clear(Glass.Canvas);
+                return;
+            }
             if (backdrop == null)
             {
                 // Capture failed: the frosted wallpaper, as before.
@@ -4620,7 +4673,7 @@ namespace Quartz.WorkspaceSwitcher
             PaintRim(g, r, a, Rim(now));
             if (!CurrentConnected())
             {
-                using (SolidBrush b = new SolidBrush(Fade(Color.FromArgb(255, 12, 13, 16), a)))
+                using (SolidBrush b = new SolidBrush(Fade(Glass.Canvas, a)))
                 {
                     g.FillRectangle(b, r);
                 }
@@ -4682,7 +4735,7 @@ namespace Quartz.WorkspaceSwitcher
                 g.DrawImage(image, r);
                 return;
             }
-            using (SolidBrush empty = new SolidBrush(Color.FromArgb(255, 12, 13, 16)))
+            using (SolidBrush empty = new SolidBrush(Glass.Canvas))
             {
                 g.FillRectangle(empty, r);
             }
@@ -4715,7 +4768,7 @@ namespace Quartz.WorkspaceSwitcher
             RectangleF active = CurrentPill(now);
             active.Y += slide;
             using (GraphicsPath p = Glass.RoundedPath(active, S(Glass.CardRadius - Glass.ChromeInset)))
-            using (SolidBrush b = new SolidBrush(Fade(Color.FromArgb(40, 255, 255, 255), a)))
+            using (SolidBrush b = new SolidBrush(Fade(Glass.Selection, a)))
             {
                 g.FillPath(b, p);
             }
@@ -4726,7 +4779,7 @@ namespace Quartz.WorkspaceSwitcher
                 r.Offset(0, slide);
                 bool selected = i == pillTo;
                 bool hover = hoverHit == HIT_SEGMENT + i;
-                Color text = selected ? Glass.TextPrimary : (hover ? Glass.TextSecondaryHover : Glass.TextSecondary);
+                Color text = selected ? Glass.SelectedText : (hover ? Glass.TextSecondaryHover : Glass.TextSecondary);
                 Glass.DrawText(g, segNames[i], segmentFont, Fade(text, a), r, StringAlignment.Center);
                 Color dot;
                 if (i > 0 && SegmentDot(segIds[i], out dot))
@@ -4776,7 +4829,7 @@ namespace Quartz.WorkspaceSwitcher
             Color fill = pressed ? Glass.ChromeFillPressed : (hover ? Glass.ChromeFillHover : Glass.ChromeFill);
             Color tint = pressed ? Glass.CardPressed : (hover ? Glass.CardHover : Color.Empty);
             PaintSurface(g, r, fill, tint, a, now, animating);
-            Glass.DrawText(g, title, buttonFont, Fade(Glass.TextPrimary, a), r, StringAlignment.Center);
+            Glass.DrawText(g, title, buttonFont, Fade(Glass.Contrast && (hover || pressed) ? Glass.SelectedText : Glass.TextPrimary, a), r, StringAlignment.Center);
         }
 
         // A card: cut out to the window's Mica, the backdrop kept outside its
@@ -4827,6 +4880,12 @@ namespace Quartz.WorkspaceSwitcher
                             g.FillPath(inside, shape);
                         }
                     }
+                }
+                using (LinearGradientBrush sheen = new LinearGradientBrush(r, Fade(Color.FromArgb(38, Glass.Accent), a), Color.FromArgb(0, Glass.Accent), 28f))
+                using (Pen rim = new Pen(Fade(Color.FromArgb(Glass.Dark ? 48 : 175, Color.White), a)))
+                {
+                    g.FillPath(sheen, shape);
+                    g.DrawPath(rim, shape);
                 }
                 if (tint.A > 0)
                 {
@@ -5564,7 +5623,15 @@ namespace Quartz.WorkspaceSwitcher
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            RefreshTheme();
+        }
+
+        public void RefreshTheme()
+        {
+            BackColor = Glass.ChromeFill;
+            if (!IsHandleCreated) return;
             mica = Native.ApplyMica(Handle, Native.DWMWCP_ROUND);
+            Invalidate();
         }
 
         const string Hint = "Return to workspace  (Ctrl+Alt+M)";
@@ -5616,9 +5683,7 @@ namespace Quartz.WorkspaceSwitcher
             Graphics g = e.Graphics;
             int h = ClientSize.Height;
             g.CompositingMode = CompositingMode.SourceCopy;
-            if (mica) g.Clear(Color.Transparent);
-            else using (SolidBrush bg = new SolidBrush(Color.FromArgb(255, Glass.ChromeFill))) g.FillRectangle(bg, ClientRectangle);
-            g.CompositingMode = CompositingMode.SourceOver;
+            Glass.PaintMaterial(g, ClientRectangle, mica);
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
             g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
@@ -5861,7 +5926,7 @@ namespace Quartz.WorkspaceSwitcher
         public event Action<string> OpenRequested;
         public event Action<string> ToggleRequested;
 
-        static readonly Color Surface = Color.FromArgb(255, Glass.ChromeFill);
+        static Color Surface { get { return Glass.ChromeFill; } }
 
         readonly float dpi;
         readonly Font captionFont;
@@ -5921,7 +5986,16 @@ namespace Quartz.WorkspaceSwitcher
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            RefreshTheme();
+        }
+
+        public void RefreshTheme()
+        {
+            BackColor = Glass.ChromeFill;
+            if (!IsHandleCreated) return;
             mica = Native.ApplyMica(Handle, Native.DWMWCP_ROUND);
+            ReleaseTileBases();
+            Invalidate();
         }
 
         protected override void WndProc(ref Message m)
@@ -5977,14 +6051,16 @@ namespace Quartz.WorkspaceSwitcher
             tileBases.Clear();
 
             int n = Math.Max(1, spaces.Count);
-            int pad = S(2 * Glass.Unit);
-            int tileW = S(50 * Glass.Unit);
-            int tileH = tileW * 9 / 16;
-            int footer = S(7 * Glass.Unit);
+            int pad = S(3 * Glass.Unit);
+            int tileW = S(52 * Glass.Unit);
+            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+            int edge = S(Glass.Edge);
+            tileW = Math.Max(S(64), Math.Min(tileW, (wa.Width - edge * 2 - (n + 1) * pad) / n));
+            double aspect = spaces.Count > 0 ? spaces[0].Bounds.Height / (double)spaces[0].Bounds.Width : 9.0 / 16;
+            int tileH = (int)Math.Round(tileW * Math.Max(0.5, Math.Min(0.8, aspect)));
+            int footer = S(9 * Glass.Unit);
             int width = pad * 2 + n * tileW + (n - 1) * pad;
             int height = pad + tileH + footer;
-            int edge = S(Glass.Edge);
-            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
             Bounds = new Rectangle(wa.Right - width - edge, wa.Bottom - height - edge, width, height);
 
             for (int i = 0; i < spaces.Count; i++)
@@ -6041,7 +6117,8 @@ namespace Quartz.WorkspaceSwitcher
             if (!Visible && IsHandleCreated && !syncTimer.Enabled) return;
             for (int i = 0; i < thumbs.Count && i < spaces.Count; i++)
             {
-                thumbs[i].Sync(TileView(i), 255);
+                if (spaces[i].Connected) thumbs[i].Sync(TileView(i), 255);
+                else thumbs[i].Clear();
             }
         }
 
@@ -6058,19 +6135,7 @@ namespace Quartz.WorkspaceSwitcher
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
-            if (mica)
-            {
-                g.CompositingMode = CompositingMode.SourceCopy;
-                g.Clear(Color.Transparent);
-                g.CompositingMode = CompositingMode.SourceOver;
-            }
-            else
-            {
-                using (SolidBrush bg = new SolidBrush(Surface))
-                {
-                    g.FillRectangle(bg, ClientRectangle);
-                }
-            }
+            Glass.PaintMaterial(g, ClientRectangle, mica);
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
             g.TextRenderingHint = mica ? TextRenderingHint.AntiAliasGridFit : TextRenderingHint.ClearTypeGridFit;
@@ -6079,34 +6144,54 @@ namespace Quartz.WorkspaceSwitcher
             {
                 WorkspaceInfo ws = spaces[i];
                 Rectangle img = TileView(i).Target;
-                Bitmap tileBase = TileBase(i, img.Size);
-                if (tileBase != null) g.DrawImage(tileBase, img);
+                if (ws.Connected)
+                {
+                    Bitmap tileBase = TileBase(i, img.Size);
+                    if (tileBase != null) g.DrawImage(tileBase, img);
+                }
+                else
+                {
+                    using (SolidBrush bg = new SolidBrush(Glass.Canvas)) g.FillRectangle(bg, img);
+                    int x = img.Left + img.Width / 2, y = img.Top + img.Height / 2;
+                    using (Pen pen = new Pen(Glass.TextSecondary, S(2)))
+                    using (GraphicsPath frame = Glass.RoundedPath(new RectangleF(x - S(13), y - S(10), S(26), S(17)), S(3)))
+                    {
+                        g.DrawPath(pen, frame);
+                        g.DrawLine(pen, x - S(6), y + S(11), x + S(6), y + S(11));
+                        g.DrawLine(pen, x - S(16), y - S(14), x + S(16), y + S(14));
+                    }
+                }
+                using (Pen outline = new Pen(hover == i ? Glass.Accent : Glass.Border, hover == i ? 2 : 1))
+                    g.DrawRectangle(outline, Rectangle.Inflate(img, 1, 1));
 
                 string state = ws.Status == "active" ? Effective(ws.Id) : ws.Status;
-                string meta = state == "busy" ? "Working" : state == "waiting" ? "Waiting" : state == "paused" ? "Paused" : state == "takeover" ? "Taken over" : "";
+                string meta = !ws.Connected ? "Offline" : state == "busy" ? "Working" : state == "waiting" ? "Waiting" : state == "paused" ? "Paused" : state == "takeover" ? "Taken over" : Glass.Contrast ? "Active" : "";
                 Rectangle d = dots[i];
                 int footerTop = tiles[i].Bottom;
                 int footerH = ClientSize.Height - footerTop;
                 int gap = S(Glass.InlineGap);
                 int labelW = Glass.MeasureWidth(ws.Label, captionFont) + S(2);
                 int labelX = tiles[i].X + S(Glass.Unit);
-                Rectangle labelRect = new Rectangle(labelX, footerTop, Math.Min(labelW, d.Left - labelX - gap), footerH);
+                int metaWidth = meta.Length == 0 ? 0 : Glass.MeasureWidth(meta, captionFont) + gap + S(2);
+                int room = d.Left - labelX - gap;
+                if (room - metaWidth < S(38)) metaWidth = 0;
+                Rectangle labelRect = new Rectangle(labelX, footerTop, Math.Min(labelW, Math.Max(1, room - metaWidth)), footerH);
                 Glass.DrawText(g, ws.Label, captionFont, hover == i ? Glass.TextPrimary : Glass.TextSecondary, labelRect, StringAlignment.Near);
-                if (meta.Length > 0)
+                if (metaWidth > 0)
                 {
                     Rectangle metaRect = Rectangle.FromLTRB(labelRect.Right + gap, footerTop, d.Left - gap, footerTop + footerH);
                     if (metaRect.Width > S(20)) Glass.DrawText(g, meta, captionFont, Glass.TextTertiary, metaRect, StringAlignment.Far);
                 }
-                PaintDot(g, d, ws.Status, hover == i && hoverDot);
+                PaintDot(g, d, ws.Connected ? state : "offline", hover == i && hoverDot);
             }
         }
 
         void PaintDot(Graphics g, Rectangle d, string status, bool hot)
         {
-            Color color = status == "takeover" ? Glass.Takeover : status == "paused" ? Glass.Paused : Glass.Active;
+            Color color = status == "offline" ? Glass.TextTertiary : status == "busy" ? Glass.Accent : status == "takeover" ? Glass.Takeover : status == "paused" ? Glass.Paused : Glass.Active;
             if (hot)
             {
-                using (SolidBrush halo = new SolidBrush(Color.FromArgb(40, 255, 255, 255)))
+                using (SolidBrush halo = new SolidBrush(Glass.Selection))
                 {
                     g.FillEllipse(halo, d.X - S(4), d.Y - S(4), d.Width + S(8), d.Height + S(8));
                 }
@@ -6185,15 +6270,68 @@ namespace Quartz.WorkspaceSwitcher
     {
         public static readonly string Dot = ((char)0x00B7).ToString();
 
-        public static readonly Color Canvas = Color.FromArgb(16, 17, 20);
-        public static readonly Color TextPrimary = Color.FromArgb(244, 245, 247);
-        public static readonly Color TextSecondaryHover = Color.FromArgb(222, 224, 229);
-        public static readonly Color TextSecondary = Color.FromArgb(178, 182, 190);
-        public static readonly Color TextTertiary = Color.FromArgb(132, 136, 145);
-        public static readonly Color Accent = Color.FromArgb(96, 205, 255);
-        public static readonly Color Active = Color.FromArgb(52, 199, 112);
-        public static readonly Color Paused = Color.FromArgb(217, 154, 27);
-        public static readonly Color Takeover = Color.FromArgb(224, 46, 42);
+        public static bool Dark, Contrast, Transparent;
+        public static Color Canvas, TextPrimary, TextSecondaryHover, TextSecondary, TextTertiary;
+        public static Color Accent, Active, Paused, Takeover, Selection, SelectedText, Border;
+        public static Color ChromeFill, ChromeFillHover, ChromeFillPressed, CardHover, CardPressed, Veil;
+
+        static Glass() { Refresh(); }
+
+        public static void Refresh()
+        {
+            const string key = @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+            bool dark = Equals(Registry.GetValue(key, "AppsUseLightTheme", 1), 0);
+            bool transparent = Equals(Registry.GetValue(key, "EnableTransparency", 1), 1);
+            object color = Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\DWM", "AccentColor", null);
+            int abgr = color is int ? (int)color : unchecked((int)0xffd77800);
+            ApplyPalette(dark, transparent, SystemInformation.HighContrast,
+                Color.FromArgb(abgr & 255, (abgr >> 8) & 255, (abgr >> 16) & 255));
+        }
+
+        public static Color Mix(Color from, Color to, int percent)
+        {
+            int rest = 100 - percent;
+            return Color.FromArgb((from.R * rest + to.R * percent) / 100,
+                (from.G * rest + to.G * percent) / 100, (from.B * rest + to.B * percent) / 100);
+        }
+
+        internal static void ApplyPalette(bool dark, bool transparent, bool contrast, Color accent)
+        {
+            Contrast = contrast;
+            Dark = contrast ? SystemColors.Window.GetBrightness() < 0.5f : dark;
+            Transparent = transparent && !contrast;
+            Canvas = contrast ? SystemColors.Window : Mix(dark ? Color.FromArgb(15,17,23) : Color.FromArgb(245,247,251), accent, 6);
+            TextPrimary = contrast ? SystemColors.WindowText : dark ? Color.FromArgb(248,249,252) : Color.FromArgb(21,26,36);
+            Accent = contrast ? SystemColors.Highlight : Mix(accent, dark ? Color.White : Color.Black, dark ? 43 : 40);
+            ChromeFill = contrast ? Canvas : Mix(Canvas, dark ? Color.White : Color.WhiteSmoke, dark ? 8 : 52);
+            TextSecondaryHover = contrast ? TextPrimary : Mix(TextPrimary, ChromeFill, 9);
+            TextSecondary = contrast ? TextPrimary : Mix(TextPrimary, ChromeFill, 20);
+            TextTertiary = contrast ? TextPrimary : Mix(TextPrimary, ChromeFill, 31);
+            Border = contrast ? TextPrimary : Mix(ChromeFill, TextPrimary, dark ? 20 : 15);
+            Selection = contrast ? SystemColors.Highlight : Mix(ChromeFill, Accent, dark ? 29 : 16);
+            SelectedText = contrast ? SystemColors.HighlightText : TextPrimary;
+            CardHover = Color.FromArgb(32, Accent);
+            CardPressed = Color.FromArgb(50, Accent);
+            ChromeFillHover = contrast ? Selection : Mix(ChromeFill, Accent, 12);
+            ChromeFillPressed = contrast ? Selection : Mix(ChromeFill, Accent, 20);
+            Veil = contrast ? Canvas : Mix(Canvas, accent, dark ? 14 : 10);
+            Active = contrast ? TextPrimary : dark ? Color.FromArgb(84,216,157) : Color.FromArgb(0,116,76);
+            Paused = contrast ? TextPrimary : dark ? Color.FromArgb(255,190,89) : Color.FromArgb(143,79,0);
+            Takeover = contrast ? TextPrimary : dark ? Color.FromArgb(255,121,117) : Color.FromArgb(186,38,50);
+        }
+
+        public static void PaintMaterial(Graphics g, Rectangle bounds, bool mica)
+        {
+            if (bounds.Width <= 0 || bounds.Height <= 0) return;
+            g.CompositingMode = CompositingMode.SourceCopy;
+            g.Clear(mica ? Color.Transparent : ChromeFill);
+            g.CompositingMode = CompositingMode.SourceOver;
+            if (Contrast) return;
+            using (LinearGradientBrush tint = new LinearGradientBrush(bounds, Color.FromArgb(mica ? 30 : 22, Accent),
+                Color.FromArgb(0, Accent), 26f)) g.FillRectangle(tint, bounds);
+            using (Pen edge = new Pen(Color.FromArgb(Dark ? 43 : 155, Color.White)))
+                g.DrawLine(edge, 0, 0, bounds.Width, 0);
+        }
 
         // One chrome system for the overlay, takeover pill and dock. Sizes are
         // 96-dpi pixels, scaled by each form's S(); spacing steps by Unit.
@@ -6211,13 +6349,8 @@ namespace Quartz.WorkspaceSwitcher
         // 8px corners; screens (frame, dock tiles) are square, like the DWM
         // thumbnails drawn on them. The fills below paint cards only where
         // DWM has no system backdrop.
-        public const float CardRadius = 2 * Unit;
-        public static readonly Color CardHover = Color.FromArgb(16, 255, 255, 255);
-        public static readonly Color CardPressed = Color.FromArgb(8, 255, 255, 255);
-        public const int ChromeBorderAlpha = 36;
-        public static readonly Color ChromeFill = Color.FromArgb(224, 22, 23, 27);
-        public static readonly Color ChromeFillHover = Color.FromArgb(224, 46, 48, 54);
-        public static readonly Color ChromeFillPressed = Color.FromArgb(224, 14, 15, 18);
+        public const float CardRadius = 3 * Unit;
+        public const int ChromeBorderAlpha = 255;
 
         public static readonly string[] TextFamilies = { "Segoe UI Variable Text", "Segoe UI" };
         public static readonly string[] TextSemiboldFamilies = { "Segoe UI Variable Text Semibold", "Segoe UI Variable Text Semibol", "Segoe UI Semibold" };
@@ -6287,13 +6420,13 @@ namespace Quartz.WorkspaceSwitcher
             return path;
         }
 
-        // Translucent fill with a single 1px white hairline.
+        // Opaque fallback with a subtle accent gradient and a one-pixel rim.
         public static void FillGlass(Graphics g, Rectangle r, float radius, Color fill, int borderAlpha)
         {
             RectangleF rf = new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1f, r.Height - 1f);
             using (GraphicsPath p = RoundedPath(rf, radius))
-            using (SolidBrush b = new SolidBrush(fill))
-            using (Pen pen = new Pen(Color.FromArgb(borderAlpha, 255, 255, 255), 1f))
+            using (LinearGradientBrush b = new LinearGradientBrush(r, Color.FromArgb(fill.A, Contrast ? fill : Mix(fill, Accent, 8)), fill, 30f))
+            using (Pen pen = new Pen(Color.FromArgb(borderAlpha, Border), 1f))
             {
                 g.FillPath(b, p);
                 g.DrawPath(pen, p);
@@ -6323,7 +6456,7 @@ namespace Quartz.WorkspaceSwitcher
                     }
                     else
                     {
-                        using (SolidBrush b = new SolidBrush(Color.FromArgb(255, 20, 21, 24)))
+                        using (SolidBrush b = new SolidBrush(Glass.Canvas))
                         {
                             g.FillPath(b, path);
                         }
@@ -6453,7 +6586,7 @@ namespace Quartz.WorkspaceSwitcher
                     g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                     g.PixelOffsetMode = PixelOffsetMode.HighQuality;
                     g.DrawImage(small, new Rectangle(0, 0, w, h), 0, 0, sw, sh, GraphicsUnit.Pixel, ia);
-                    using (SolidBrush wash = new SolidBrush(Color.FromArgb(107, 14, 15, 18)))
+                    using (SolidBrush wash = new SolidBrush(Color.FromArgb(107, Glass.Veil)))
                     {
                         g.FillRectangle(wash, 0, 0, w, h);
                     }
@@ -6505,20 +6638,17 @@ namespace Quartz.WorkspaceSwitcher
     // Dark, quiet tray menu that matches the overlay.
     class GlassMenuRenderer : ToolStripProfessionalRenderer
     {
-        public static readonly Color Surface = Color.FromArgb(32, 33, 37);
-        public static readonly Color TextColor = Color.FromArgb(236, 237, 240);
+        public static Color Surface { get { return Glass.ChromeFill; } }
+        public static Color TextColor { get { return Glass.TextPrimary; } }
 
         protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
         {
-            using (SolidBrush b = new SolidBrush(Surface))
-            {
-                e.Graphics.FillRectangle(b, e.AffectedBounds);
-            }
+            Glass.PaintMaterial(e.Graphics, e.ToolStrip.ClientRectangle, false);
         }
 
         protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
         {
-            using (Pen p = new Pen(Color.FromArgb(58, 60, 66)))
+            using (Pen p = new Pen(Glass.Border))
             {
                 e.Graphics.DrawRectangle(p, 0, 0, e.ToolStrip.Width - 1, e.ToolStrip.Height - 1);
             }
@@ -6529,7 +6659,7 @@ namespace Quartz.WorkspaceSwitcher
             if (!e.Item.Selected || !e.Item.Enabled) return;
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             using (GraphicsPath p = Glass.RoundedPath(new RectangleF(4f, 1f, e.Item.Width - 8f, e.Item.Height - 2f), 4f))
-            using (SolidBrush b = new SolidBrush(Color.FromArgb(50, 52, 58)))
+            using (SolidBrush b = new SolidBrush(Glass.Selection))
             {
                 e.Graphics.FillPath(b, p);
             }
@@ -6538,7 +6668,7 @@ namespace Quartz.WorkspaceSwitcher
         protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
         {
             int y = e.Item.Height / 2;
-            using (Pen p = new Pen(Color.FromArgb(54, 56, 62)))
+            using (Pen p = new Pen(Glass.Border))
             {
                 e.Graphics.DrawLine(p, 10, y, e.Item.Width - 10, y);
             }
@@ -6546,7 +6676,7 @@ namespace Quartz.WorkspaceSwitcher
 
         protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
         {
-            e.TextColor = TextColor;
+            e.TextColor = e.Item.Selected ? Glass.SelectedText : TextColor;
             base.OnRenderItemText(e);
         }
     }

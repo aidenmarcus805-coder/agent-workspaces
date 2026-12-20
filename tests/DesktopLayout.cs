@@ -13,6 +13,7 @@ class DesktopLayout
         if (!ok) throw new Exception(message);
     }
 
+    [STAThread]
     static void Main()
     {
         string dir = Path.Combine(Path.GetTempPath(), "aw-" + Guid.NewGuid().ToString("N"));
@@ -52,6 +53,35 @@ class DesktopLayout
             var restored = StateStore.Find(store.Load(), target.Id);
             Check(restored.Connected && restored.Label == target.Label && restored.Display == screen.DeviceName, "Lost stable identity");
             Check(store.Load().Count == 4 && !store.SyncDisplays(screens), "Unstable display sync");
+            using (PipDock dock = new PipDock())
+            {
+                var spaces = store.Load();
+                spaces[0].Status = "paused";
+                spaces[1].Status = "takeover";
+                spaces[2].Connected = false;
+                spaces[2].Label = "Long workspace name for testing";
+                dock.SetData(spaces, new Dictionary<string, ActivityInfo>());
+                dock.CreateControl();
+                dock.Relayout();
+                foreach (bool dark in new bool[] { true, false })
+                {
+                    Glass.ApplyPalette(dark, false, false, Color.DodgerBlue);
+                    dock.RefreshTheme();
+                    Check(Glass.Dark == dark && !Glass.Transparent, "Opaque preference ignored");
+                    using (Bitmap image = new Bitmap(dock.Width, dock.Height))
+                    {
+                        dock.DrawToBitmap(image, dock.ClientRectangle);
+                        Color surface = image.GetPixel(4, 4);
+                        Check((surface.GetBrightness() < 0.5f) == dark, "Dock palette mismatch");
+                        string preview = Environment.GetEnvironmentVariable("AW_THEME_PREVIEW");
+                        if (preview != null) image.Save(Path.Combine(preview, dark ? "dark.png" : "light.png"));
+                    }
+                }
+                Glass.ApplyPalette(true, true, true, Color.Purple);
+                Check(!Glass.Transparent && Glass.TextPrimary == SystemColors.WindowText, "Contrast override failed");
+                Glass.Refresh();
+            }
+            Console.WriteLine("Dock light, dark and contrast checks passed.");
             Console.WriteLine("Desktop discovery, routing, disconnect and renumbering passed.");
         }
         finally { Directory.Delete(dir, true); }

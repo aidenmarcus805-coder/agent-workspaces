@@ -183,6 +183,27 @@ dialog[data-qws-dialog]::backdrop{background:rgb(0 0 0 / .4)}
 .qws-add input.qws-field{flex:1}
 .qws-field:focus-visible{outline:2px solid var(--color-ring);outline-offset:1px}
 @media (prefers-reduced-motion:reduce){.qws-monitor img,.qws-switch-track,.qws-switch-track::after{transition:none}.qws-dot[data-activity="busy"]{animation:none}}
+/* Follow the host palette and Windows accessibility preferences. */
+[data-qws-menu],dialog[data-qws-dialog]{
+  --qws-surface:var(--color-surface-elevated-secondary,Canvas);
+  background:linear-gradient(125deg,color-mix(in srgb,AccentColor 8%,transparent),transparent 60%),var(--qws-surface);
+  box-shadow:inset 0 1px 0 rgb(255 255 255/.14),0 0 0 1px var(--color-border),0 14px 42px -16px rgb(0 0 0/.32);
+}
+@media (prefers-reduced-transparency:no-preference){
+  [data-qws-menu],dialog[data-qws-dialog]{
+    background:linear-gradient(125deg,color-mix(in srgb,AccentColor 9%,transparent),transparent 62%),color-mix(in srgb,var(--qws-surface) 86%,transparent);
+    backdrop-filter:blur(32px) saturate(145%);
+  }
+  dialog[data-qws-dialog]::backdrop{backdrop-filter:blur(8px);background:rgb(0 0 0/.23)}
+}
+.qws-settings .qws-card{background:transparent;box-shadow:none;border-radius:0}
+.qws-settings .qws-card-row{padding-inline:0}
+@media (prefers-reduced-motion:reduce){.qws-dot[data-activity]{animation:none}}
+@media (forced-colors:active){
+  [data-qws-menu],dialog[data-qws-dialog]{background:Canvas;color:CanvasText;border:1px solid CanvasText;box-shadow:none;backdrop-filter:none}
+  .qws-dot{border:1px solid CanvasText}
+}
+
 `;
 
 function icon(name) {
