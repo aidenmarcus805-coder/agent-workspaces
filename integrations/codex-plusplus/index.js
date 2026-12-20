@@ -186,13 +186,13 @@ dialog[data-qws-dialog]::backdrop{background:rgb(0 0 0 / .4)}
 /* Follow the host palette and Windows accessibility preferences. */
 [data-qws-menu],dialog[data-qws-dialog]{
   --qws-surface:var(--color-surface-elevated-secondary,Canvas);
-  background:linear-gradient(125deg,color-mix(in srgb,AccentColor 8%,transparent),transparent 60%),var(--qws-surface);
-  box-shadow:inset 0 1px 0 rgb(255 255 255/.14),0 0 0 1px var(--color-border),0 14px 42px -16px rgb(0 0 0/.32);
+  background:var(--qws-surface);
+  box-shadow:0 0 0 1px var(--color-border),0 14px 42px -16px rgb(0 0 0/.32);
 }
 @media (prefers-reduced-transparency:no-preference){
   [data-qws-menu],dialog[data-qws-dialog]{
-    background:linear-gradient(125deg,color-mix(in srgb,AccentColor 9%,transparent),transparent 62%),color-mix(in srgb,var(--qws-surface) 86%,transparent);
-    backdrop-filter:blur(32px) saturate(145%);
+    background:color-mix(in srgb,var(--qws-surface) 86%,transparent);
+    backdrop-filter:blur(32px);
   }
   dialog[data-qws-dialog]::backdrop{backdrop-filter:blur(8px);background:rgb(0 0 0/.23)}
 }

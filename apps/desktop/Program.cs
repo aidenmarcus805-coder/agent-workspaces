@@ -4851,7 +4851,7 @@ namespace Quartz.WorkspaceSwitcher
             float radius = S(Glass.CardRadius);
             if (!mica)
             {
-                Glass.FillGlass(g, r, radius, Fade(fill, a), (int)Math.Round(Glass.ChromeBorderAlpha * a));
+                Glass.FillSurface(g, r, radius, Fade(fill, a));
                 return;
             }
             Rectangle box = Rectangle.Inflate(r, 1, 1);
@@ -4891,12 +4891,6 @@ namespace Quartz.WorkspaceSwitcher
                             g.FillPath(inside, shape);
                         }
                     }
-                }
-                using (LinearGradientBrush sheen = new LinearGradientBrush(r, Fade(Color.FromArgb(38, Glass.Accent), a), Color.FromArgb(0, Glass.Accent), 28f))
-                using (Pen rim = new Pen(Fade(Color.FromArgb(Glass.Dark ? 48 : 175, Color.White), a)))
-                {
-                    g.FillPath(sheen, shape);
-                    g.DrawPath(rim, shape);
                 }
                 g.Restore(saved);
             }
@@ -6408,11 +6402,6 @@ namespace Quartz.WorkspaceSwitcher
             g.CompositingMode = CompositingMode.SourceCopy;
             g.Clear(mica ? Color.Transparent : ChromeFill);
             g.CompositingMode = CompositingMode.SourceOver;
-            if (Contrast) return;
-            using (LinearGradientBrush tint = new LinearGradientBrush(bounds, Color.FromArgb(mica ? 32 : 16, Accent),
-                Color.FromArgb(0, Accent), 58f)) g.FillRectangle(tint, bounds);
-            using (Pen edge = new Pen(Color.FromArgb(Dark ? 43 : 155, Color.White)))
-                g.DrawLine(edge, 0, 0, bounds.Width, 0);
         }
 
         // One chrome system for the overlay, takeover pill and dock. Sizes are
@@ -6432,7 +6421,6 @@ namespace Quartz.WorkspaceSwitcher
         // thumbnails drawn on them. The fills below paint cards only where
         // DWM has no system backdrop.
         public const float CardRadius = 3 * Unit;
-        public const int ChromeBorderAlpha = 255;
 
         public static readonly string[] TextFamilies = { "Segoe UI Variable Text", "Segoe UI" };
         public static readonly string[] TextSemiboldFamilies = { "Segoe UI Variable Text Semibold", "Segoe UI Variable Text Semibol", "Segoe UI Semibold" };
@@ -6502,16 +6490,14 @@ namespace Quartz.WorkspaceSwitcher
             return path;
         }
 
-        // Opaque fallback with a subtle accent gradient and a one-pixel rim.
-        public static void FillGlass(Graphics g, Rectangle r, float radius, Color fill, int borderAlpha)
+        public static void FillSurface(Graphics g, Rectangle r, float radius, Color fill)
         {
-            RectangleF rf = new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1f, r.Height - 1f);
-            using (GraphicsPath p = RoundedPath(rf, radius))
-            using (LinearGradientBrush b = new LinearGradientBrush(r, Color.FromArgb(fill.A, Contrast ? fill : Mix(fill, Accent, 8)), fill, 30f))
-            using (Pen pen = new Pen(Color.FromArgb(borderAlpha, Border), 1f))
+            using (GraphicsPath shape = RoundedPath(r, radius))
+            using (SolidBrush brush = new SolidBrush(fill))
             {
-                g.FillPath(b, p);
-                g.DrawPath(pen, p);
+                g.FillPath(brush, shape);
+                if (Contrast)
+                    using (Pen outline = new Pen(Color.FromArgb(fill.A, Border))) g.DrawPath(outline, shape);
             }
         }
 

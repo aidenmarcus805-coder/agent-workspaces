@@ -79,6 +79,8 @@ class DesktopLayout
                     {
                         dock.DrawToBitmap(image, dock.ClientRectangle);
                         Color surface = image.GetPixel(4, 4);
+                        Check(surface.ToArgb() == image.GetPixel(image.Width - 5, 0).ToArgb() &&
+                            surface.ToArgb() == image.GetPixel(4, image.Height - 5).ToArgb(), "Unexpected surface highlight");
                         Check((surface.GetBrightness() < 0.5f) == dark, "Dock palette mismatch");
                         string preview = Environment.GetEnvironmentVariable("AW_THEME_PREVIEW");
                         if (preview != null) image.Save(Path.Combine(preview, (dark ? "dark" : "light") + (int)(scale * 100) + ".png"));
