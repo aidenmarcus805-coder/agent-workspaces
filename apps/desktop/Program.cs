@@ -1327,7 +1327,6 @@ namespace Quartz.WorkspaceSwitcher
         static readonly AutoResetEvent Signal = new AutoResetEvent(false);
         static readonly CuaSession Session = new CuaSession(Bin());
         static Thread worker;
-        static bool warmRequested;
         static bool stopping;
 
         static string Bin()
@@ -1352,19 +1351,6 @@ namespace Quartz.WorkspaceSwitcher
                 args["amount"] = n;
                 return args;
             });
-        }
-
-        // Starts the driver session ahead of the first input (Peek opening), so
-        // a Quick Poke never pays for the driver's startup.
-        public static void Warm()
-        {
-            lock (Gate)
-            {
-                if (stopping) return;
-                warmRequested = true;
-                EnsureWorker();
-            }
-            Signal.Set();
         }
 
         // Stops the worker and closes the driver session; called on exit.
@@ -1436,15 +1422,12 @@ namespace Quartz.WorkspaceSwitcher
         {
             while (true)
             {
-                Signal.WaitOne();
-                bool warm;
-                lock (Gate)
+                if (!Signal.WaitOne(15000))
                 {
-                    if (stopping) return;
-                    warm = warmRequested;
-                    warmRequested = false;
+                    Primed.Clear();
+                    Session.CloseIdle();
+                    Signal.WaitOne();
                 }
-                if (warm) StartSession();
                 while (true)
                 {
                     Job job;
@@ -1458,12 +1441,6 @@ namespace Quartz.WorkspaceSwitcher
                     Execute(job);
                 }
             }
-        }
-
-        static void StartSession()
-        {
-            try { Session.Start(); }
-            catch (CuaException ex) { Log.Write("cua-driver session unavailable: " + ex.Message); }
         }
 
         static void Execute(string tool, Dictionary<string, object> arguments)
@@ -1636,6 +1613,17 @@ namespace Quartz.WorkspaceSwitcher
             Dictionary<string, object> result = Json.Obj(response, "result");
             if (result == null) throw new CuaException("the driver returned no result");
             return result;
+        }
+
+        public void CloseIdle()
+        {
+            Process owner;
+            lock (gate)
+            {
+                if (disposed || process == null || pending.Count != 0) return;
+                owner = process;
+            }
+            Abandon(owner);
         }
 
         public void Dispose()
@@ -4613,6 +4601,8 @@ namespace Quartz.WorkspaceSwitcher
 
         protected override void OnPaint(PaintEventArgs e)
         {
+            // DWM can ask the invisible IPC window to paint during startup.
+            if (!Visible) return;
             Stopwatch watch = Stopwatch.StartNew();
             Size size = ClientSize;
             if (size.Width <= 0 || size.Height <= 0) return;
@@ -4770,11 +4760,8 @@ namespace Quartz.WorkspaceSwitcher
             {
                 active = new RectangleF(active.X + active.Width / 2 - S(10), pill.Bottom - S(5), S(20), S(3));
             }
-            using (GraphicsPath p = Glass.RoundedPath(active, S(Glass.CardRadius - Glass.ChromeInset)))
-            using (SolidBrush b = new SolidBrush(Fade(Glass.Contrast ? Glass.Selection : Glass.Accent, a)))
-            {
-                g.FillPath(b, p);
-            }
+            Glass.FillSurface(g, Rectangle.Round(active), S(Glass.CardRadius - Glass.ChromeInset),
+                Fade(Glass.Contrast ? Glass.Selection : Glass.Accent, a));
 
             for (int i = 0; i < segRects.Count; i++)
             {
@@ -5125,7 +5112,6 @@ namespace Quartz.WorkspaceSwitcher
                 card = null;
             }
             captureFailed = false;
-            Cua.Warm();
 
             currentId = ws.Id;
             currentBounds = ws.Bounds;
@@ -6179,11 +6165,7 @@ namespace Quartz.WorkspaceSwitcher
                 Rectangle tile = ws.Connected ? TileView(i).Target : tiles[i];
                 bool hot = hover == i;
                 bool down = hot && pressedId == ws.Id && pressedAction == hoverAction;
-                if (hot)
-                {
-                    using (GraphicsPath shape = Glass.RoundedPath(row, S(8)))
-                    using (SolidBrush fill = new SolidBrush(down ? Glass.ChromeFillPressed : Glass.ChromeFillHover)) g.FillPath(fill, shape);
-                }
+                if (hot) Glass.FillSurface(g, row, S(8), down ? Glass.ChromeFillPressed : Glass.ChromeFillHover);
                 Rectangle img = tile;
                 using (GraphicsPath frame = Glass.RoundedPath(tile, S(5)))
                 using (SolidBrush bg = new SolidBrush(Glass.Canvas))
@@ -6343,6 +6325,40 @@ namespace Quartz.WorkspaceSwitcher
         }
     }
 
+    static class Direct
+    {
+        const string Library = "WorkspaceDirect.dll";
+        static bool available = File.Exists(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, Library));
+        public static bool Painted { get; private set; }
+
+        [DllImport(Library, ExactSpelling = true, CharSet = CharSet.Unicode)]
+        static extern int PaintLabel(IntPtr dc, int x, int y, int width, int height, int color,
+            string text, float size, int weight, int alignment);
+
+        [DllImport(Library, ExactSpelling = true)]
+        static extern int PaintRound(IntPtr dc, int x, int y, int width, int height, int color, float radius);
+
+        public static bool Draw(Graphics g, Rectangle r, Color color, float radius, string text = null,
+            Font font = null, StringAlignment align = StringAlignment.Near)
+        {
+            if (!available || r.Width < 1 || r.Height < 1) return false;
+            float size = font == null ? 0 : font.SizeInPoints * g.DpiY / 72f;
+            int weight = font != null && (font.Bold || font.Name.IndexOf("semibol", StringComparison.OrdinalIgnoreCase) >= 0) ? 600 : 400;
+            IntPtr dc = g.GetHdc();
+            try
+            {
+                int result = text == null
+                    ? PaintRound(dc, r.X, r.Y, r.Width, r.Height, color.ToArgb(), radius)
+                    : PaintLabel(dc, r.X, r.Y, r.Width, r.Height, color.ToArgb(), text, size, weight, (int)align);
+                if (result != 0) Painted = true;
+                return result != 0;
+            }
+            catch (DllNotFoundException) { available = false; return false; }
+            catch (BadImageFormatException) { available = false; return false; }
+            finally { g.ReleaseHdc(dc); }
+        }
+    }
+
     // Shared drawing primitives.
     static class Glass
     {
@@ -6466,6 +6482,7 @@ namespace Quartz.WorkspaceSwitcher
 
         public static void DrawText(Graphics g, string text, Font font, Color color, Rectangle r, StringAlignment align)
         {
+            if (Direct.Draw(g, r, color, 0, text, font, align)) return;
             using (StringFormat sf = MakeFormat(align))
             using (SolidBrush brush = new SolidBrush(color))
             {
@@ -6492,6 +6509,7 @@ namespace Quartz.WorkspaceSwitcher
 
         public static void FillSurface(Graphics g, Rectangle r, float radius, Color fill)
         {
+            if (!Contrast && Direct.Draw(g, r, fill, radius)) return;
             using (GraphicsPath shape = RoundedPath(r, radius))
             using (SolidBrush brush = new SolidBrush(fill))
             {

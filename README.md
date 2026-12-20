@@ -4,7 +4,7 @@ Windows-first workspace management and background GUI access for AI agents. The 
 
 ## Quick start (new installation)
 
-Install Node.js 20+, [CUA Driver](https://github.com/trycua/cua) and a compatible Windows virtual display driver (for example, [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver)). Configure an extended virtual display using the driver's own supported controls. Keep the primary monitor available for yourself.
+Install Visual Studio C++ Build Tools with the Windows SDK, Node.js 20+, [CUA Driver](https://github.com/trycua/cua) and a compatible Windows virtual display driver (for example, [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver)). Configure an extended virtual display using the driver's own supported controls. Keep the primary monitor available for yourself.
 
 ```powershell
 npm run build
@@ -15,7 +15,7 @@ npm test
 powershell -NoProfile -File tests/desktop.ps1
 ```
 
-The tray switcher discovers connected virtual displays and provides preview, pause, takeover, and moving a window to the primary display and back. Configure extra displays only when a task needs them. The switcher and server share state under `%APPDATA%/AgentWorkspaces`. These tools run in your existing Windows session and do not establish an RDP session.
+The C# switcher uses Direct2D and DirectWrite for labels and control surfaces, DWM for live thumbnails and Mica, and GDI+ for image composition and fallback drawing. The tray switcher discovers connected virtual displays and provides preview, pause, takeover, and moving a window to the primary display and back. Configure extra displays only when a task needs them. The switcher and server share state under `%APPDATA%/AgentWorkspaces`. These tools run in your existing Windows session and do not establish an RDP session.
 
 Only run one switcher on a Windows desktop. If upgrading from the original Quartz installation, see [migration](docs/migration.md) first.
 
@@ -38,7 +38,7 @@ The switcher discovers virtual displays. To use an additional unassigned seconda
 
 ## Connect an agent
 
-Point a standard stdio MCP client at `node <absolute-repo-path>/packages/mcp/server.cjs`. Full client setup and task workflow are in [agent integration](docs/agents.md).
+Point each stdio MCP client at build/WorkspaceRelay.exe using its absolute path. Clients in one Windows session and data directory share a Node.js host and a CUA driver. The host exits 15 seconds after its last client disconnects. Full client setup and task workflow are in [agent integration](docs/agents.md).
 
 The agent discovers available displays, explains its GUI task, reserves an available empty workspace, and obtains scoped window tools. Release is explicit and requires an empty screen. The desktop switcher can move GUI windows back to the user. An agent can launch a process tree via the workspace launcher and have its windows placed by the switcher.
 

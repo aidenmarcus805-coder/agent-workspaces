@@ -20,7 +20,7 @@
 // state.json is re-read on every call, so Codex++ controls take effect immediately.
 // Window inventories for scope checks go through the already-open cua-driver
 // pipe (synthetic request ids), never a separate process.
-const { spawn } = require('node:child_process');
+const driver = require('./driver.cjs');
 const path = require('node:path');
 const readline = require('node:readline');
 const {
@@ -45,11 +45,6 @@ const {allocate, alive, protectedWork} = require('../manager/allocation.cjs');
 const {provision} = require('../manager/provision.cjs');
 const android = require('../manager/android.cjs');
 const {hyperv} = require('../manager/hyperv.cjs');
-
-const CUA_BIN = process.env.CUA_DRIVER_BIN || path.join(
-  process.env.LOCALAPPDATA || '',
-  'Programs', 'Cua', 'cua-driver', 'bin', 'cua-driver.exe'
-);
 
 // Tools that steal focus, touch global desktop/clipboard/driver state, replay
 // recorded input, or address windows without the checks below.
@@ -101,8 +96,6 @@ const LAUNCH_WINDOW_WAIT_MS = 8000;
 const LAUNCH_POLL_MS = 250;
 const IDLE_AFTER_MS = 2500;
 const { randomUUID } = require('node:crypto');
-const AGENT_ID = normalizeThreadId(process.env.AGENT_WORKSPACES_AGENT_ID || process.env.CODEX_THREAD_ID) || `agent-${randomUUID()}`;
-const LEASE_HOLDER = `session-${randomUUID()}`;
 const LEGACY_BRIDGE = process.env.AGENT_WORKSPACES_LEGACY_BRIDGE === '1' || getDataDir().toLowerCase().includes('codex-plusplus');
 const ALLOWED_TOOLS = new Set([...WINDOW_TARGETED_TOOLS, ...MUTATING_GUI_TOOLS, 'list_windows']);
 ALLOWED_TOOLS.delete('move_cursor');
@@ -122,23 +115,22 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 // ---------------------------------------------------------------------------
 // cua-driver child and the internal request channel
 
-const child = spawn(CUA_BIN, ['mcp'], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
-child.on('error', error => {
-  process.stderr.write(`[cua_workspaces] failed to start cua-driver: ${error.message}\n`);
-  process.exit(1);
-});
-child.on('exit', code => process.exit(code ?? 0));
-
+function attachSession(input, output, identity, clientPid, lines) {
+const AGENT_ID = normalizeThreadId(identity) || `agent-${randomUUID()}`;
+const LEASE_HOLDER = `session-${randomUUID()}`;
+let closed = false;
+let ready = false;
 const pendingRequests = new Map(); // client id -> { method, toolName, workspace, window, driving }
 const internalPending = new Map(); // synthetic id -> { resolve, timer }
 let internalSeq = 0;
 
 function sendToClient(obj) {
-  process.stdout.write(JSON.stringify(obj) + '\n');
+  if (!closed && !output.destroyed) output.write(JSON.stringify(obj) + '\n');
 }
 
 function sendToChild(obj) {
-  child.stdin.write(JSON.stringify(obj) + '\n');
+  if (closed) return;
+  driver.dispatch(obj, receive);
 }
 
 // tools/call on the shared pipe. Resolves with the raw JSON-RPC response
@@ -244,7 +236,7 @@ function publishActivity(workspaceId, entry) {
   const now = Date.now();
   if (previous && previous.state === entry.state && previous.tool === entry.tool && previous.app === entry.app
       && previous.reason === entry.reason && previous.inflight === inflight && now - previous.at < 1000) return;
-  const full = { ...entry, inflight, threadId: LEASE_HOLDER, pid: process.pid, at: now };
+  const full = { ...entry, inflight, threadId: LEASE_HOLDER, pid: clientPid, at: now };
   activity.last.set(workspaceId, full);
   try {
     writeActivity(workspaceId, full);
@@ -435,7 +427,7 @@ function assertOwnership(admission, where) {
   }
   const ws = state.workspaces[admission.id];
   if (!ws) throw new ScopeError('workspace_unassigned', `${where}: the workspace was removed; no input was sent.`, { workspace: admission.id });
-  if (ws.assignedThreadId !== AGENT_ID || (ws.reservation && ws.reservation.pid !== process.pid)) throw new ScopeError('workspace_owner_changed', 'Workspace owner changed.');
+  if (closed || ws.assignedThreadId !== AGENT_ID || (ws.reservation && ws.reservation.pid !== clientPid)) throw new ScopeError('workspace_owner_changed', 'Workspace owner changed.');
   if (ws.connected === false) throw disconnectedError(ws);
   if (ws.status === 'takeover') {
     throw new ScopeError('workspace_takeover',
@@ -920,17 +912,7 @@ function statusNote(workspace, takeoverGraceMs) {
   return null;
 }
 
-const childRl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
-childRl.on('line', line => {
-  if (!line.trim()) return;
-  let msg;
-  try {
-    msg = JSON.parse(line);
-  } catch {
-    process.stderr.write('[agent-workspaces] ignored non-JSON driver output\n');
-    return;
-  }
-
+function receive(msg) {
   // Responses to the wrapper's own requests never reach the client, including
   // late ones whose request already timed out.
   if (typeof msg.id === 'string' && msg.id.startsWith(INTERNAL_ID_PREFIX)) {
@@ -947,6 +929,7 @@ childRl.on('line', line => {
   if (meta) pendingRequests.delete(msg.id);
 
   if (meta?.method === 'initialize' && msg.result) {
+    ready = true;
     msg.result.serverInfo = {name:'agent-workspaces',version:'0.1.0'};
     msg.result.capabilities = {tools:{}};
     msg.result.instructions = LEGACY_BRIDGE ? 'Inspect existing workspaces with workspace_catalog. Existing monitor owners continue using the installed workspace tools.' : 'Use APIs or CLI for non-GUI tasks. For necessary GUI tasks, call workspace_catalog, reserve an empty existing workspace with workspace_acquire and a reason, inspect the workspace, then use only scoped window tools. Use wait for temporary contention. Use workspace_vm for Android tests. Release temporary reservations after closing or returning windows.';
@@ -1011,7 +994,7 @@ childRl.on('line', line => {
   }
 
   sendToClient(msg);
-});
+}
 
 async function handleToolCall(msg) {
   const toolName = msg.params.name;
@@ -1081,7 +1064,8 @@ async function handleToolCall(msg) {
     if (!release && !reason) throw new ScopeError('reason_required','Describe the GUI task requiring a workspace.');
     if (!['pooled','dedicated'].includes(mode)) throw new ScopeError('invalid_mode','Choose pooled or dedicated.');
     const windows = await fetchLiveWindows(true);
-    const result = allocate({owner:AGENT_ID, requested:explicitWorkspace, mode, reason,
+    if (closed) return;
+    const result = allocate({owner:AGENT_ID, clientPid, requested:explicitWorkspace, mode, reason,
       wait:args.wait === true, release, windows, snapshot:state});
     if (!result.workspace && !result.queued) throw new ScopeError('workspace_unavailable','No free matching workspace. Use wait to queue.');
     if (result.queued && args.allowProvision === true && args.wait === true && !explicitWorkspace) {
@@ -1095,7 +1079,7 @@ async function handleToolCall(msg) {
   let workspace = resolved?.workspace || null;
   if (workspace && (workspace.assignedThreadId !== AGENT_ID || (explicitWorkspace && explicitWorkspace !== workspace.id))) workspace = null;
 
-  if (workspace?.reservation && workspace.reservation.pid !== process.pid) {
+  if (workspace?.reservation && workspace.reservation.pid !== clientPid) {
     throw new ScopeError('workspace_session_changed','Reconnect through workspace_acquire before using an owned reservation.');
   }
   if (toolName === 'workspace_status') {
@@ -1221,13 +1205,22 @@ async function handleToolCall(msg) {
 }
 
 let callInFlight = false;
-const clientRl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+const clientRl = lines || readline.createInterface({input, crlfDelay:Infinity});
 clientRl.on('line', line => {
   if (!line.trim()) return;
   let msg;
   try {
     msg = JSON.parse(line);
   } catch {
+    return;
+  }
+  if (!msg || typeof msg.method !== 'string') return;
+  if (pendingRequests.has(msg.id) || (typeof msg.id === 'string' && msg.id.startsWith(INTERNAL_ID_PREFIX))) {
+    sendToClient({jsonrpc:'2.0',id:msg.id,error:{code:-32600,message:'Reserved request ID'}});
+    return;
+  }
+  if (!ready && msg.method !== 'initialize') {
+    if (msg.id != null) sendToClient({jsonrpc:'2.0',id:msg.id,error:{code:-32002,message:'Initialize first'}});
     return;
   }
   if (msg.method === 'tools/list') {
@@ -1252,10 +1245,11 @@ clientRl.on('line', line => {
   }
   else if (msg.id != null) sendToClient({jsonrpc:'2.0',id:msg.id,error:{code:-32601,message:'Unsupported method'}});
 });
-clientRl.on('close', () => child.kill());
+clientRl.on('close', () => { closed = true; });
+}
 
-process.on('exit', () => {
-  // Preserve an operation's lease until its expiry if the driver did not settle.
-});
-process.on('SIGINT', () => { child.kill(); process.exit(0); });
-process.on('SIGTERM', () => { child.kill(); process.exit(0); });
+module.exports = {attachSession};
+if (require.main === module) {
+  attachSession(process.stdin, process.stdout, process.env.AGENT_WORKSPACES_AGENT_ID || process.env.CODEX_THREAD_ID, process.pid);
+  process.stdin.on('end', () => { driver.shutdown(); process.exit(0); });
+}

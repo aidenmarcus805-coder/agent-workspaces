@@ -90,6 +90,7 @@ class DesktopLayout
                 Check(!Glass.Transparent && Glass.TextPrimary == SystemColors.WindowText, "Contrast override failed");
                 Glass.Refresh();
             }
+            Check(Direct.Painted, "Direct2D rendering did not run");
             Console.WriteLine("Dock light, dark and contrast checks passed.");
             Console.WriteLine("Desktop discovery, routing, disconnect and renumbering passed.");
         }

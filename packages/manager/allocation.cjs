@@ -51,7 +51,7 @@ function recover(state, windows, busy, now) {
   return recovered;
 }
 
-function allocate({owner, reason, requested, mode, wait, release, windows, snapshot, now = Date.now()}) {
+function allocate({owner, clientPid = process.pid, reason, requested, mode, wait, release, windows, snapshot, now = Date.now()}) {
   let result;
   updateState(state => {
     const busy = protectedWork();
@@ -77,7 +77,7 @@ function allocate({owner, reason, requested, mode, wait, release, windows, snaps
     const ready = ws => ws.connected && ws.status === 'active' && !busy.has(ws.id) && !leaseLive(ws.activeLease);
     const empty = ws => !windows.some(win => windowInWorkspace({...win,minimized:false},ws));
     if (release) {
-      if (!owned || !owned.reservation || owned.reservation.owner !== owner || owned.reservation.pid !== process.pid ||
+      if (!owned || !owned.reservation || owned.reservation.owner !== owner || owned.reservation.pid !== clientPid ||
           (requested && requested !== owned.id) || !ready(owned) || !empty(owned)) {
         throw new Error('Release requires your temporary reservation, no running claims and an empty active display.');
       }
@@ -88,9 +88,9 @@ function allocate({owner, reason, requested, mode, wait, release, windows, snaps
     if (owned) {
       state.waiters = queue.filter(t => t.owner !== owner);
       if ((requested && owned.id !== requested) || !ready(owned)) throw new Error('Your assigned workspace is unavailable for this request.');
-      if (owned.reservation && owned.reservation.pid !== process.pid) {
+      if (owned.reservation && owned.reservation.pid !== clientPid) {
         if (alive(owned.reservation.pid)) throw new Error('Another live session holds this reservation.');
-        owned.reservation.pid = process.pid;
+        owned.reservation.pid = clientPid;
         owned.reservation.startedAt = now;
         delete owned.reservation.missingSince;
       }
@@ -100,7 +100,7 @@ function allocate({owner, reason, requested, mode, wait, release, windows, snaps
     if (requested && !Object.hasOwn(state.workspaces,requested)) throw new Error('Unknown workspace ID.');
     const ticket = queue.find(t => t.owner === owner);
     if (ticket && ticket.requested !== requested) throw new Error('Cancel the previous request before changing targets.');
-    if (ticket && ticket.pid !== process.pid) throw new Error('Another session already queued this task.');
+    if (ticket && ticket.pid !== clientPid) throw new Error('Another session already queued this task.');
     const projects = new Set(Object.values(state.projects));
     const candidates = workspaceIds(state).map(id => state.workspaces[id]).filter(ws =>
       ready(ws) && !ws.assignedThreadId && !projects.has(ws.id) && empty(ws));
@@ -114,7 +114,7 @@ function allocate({owner, reason, requested, mode, wait, release, windows, snaps
     const ws = candidates.find(item => matches(item,requested));
     if (!ws) {
       if (wait && !ticket && queue.length < 64) {
-        queue.push({owner, requested, mode, pid:process.pid, since:now, until:now+90000});
+        queue.push({owner, requested, mode, pid:clientPid, since:now, until:now+90000});
       }
       const position = queue.findIndex(t => t.owner === owner) + 1;
       result = {queued:position > 0, position, recovered, retryAfterSeconds:5};
@@ -125,7 +125,7 @@ function allocate({owner, reason, requested, mode, wait, release, windows, snaps
     ws.assignedThreadId = owner;
     ws.assignedThreadTitle = reason.slice(0,200);
     ws.updatedAt = now;
-    ws.reservation = {owner, mode, pid:process.pid, startedAt:now, generation:ws.generation};
+    ws.reservation = {owner, mode, pid:clientPid, startedAt:now, generation:ws.generation};
     state.threads[owner] = ws.id;
     result = {workspace:ws, released:false, recovered};
   });

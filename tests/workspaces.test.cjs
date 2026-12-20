@@ -9,7 +9,10 @@ const {spawn} = require('node:child_process');
 const readline = require('node:readline');
 const root = path.resolve(__dirname,'..');
 async function connect(t, env) {
-  const child = spawn(process.execPath,[path.join(root,'packages/mcp/server.cjs')], {env:{...process.env, ...env},stdio:['pipe','pipe','inherit']});
+  const shared = process.env.AW_TEST_SHARED === '1';
+  const command = shared ? path.join(root,'build/WorkspaceRelay.exe') : process.execPath;
+  const args = shared ? [] : [path.join(root,'packages/mcp/server.cjs')];
+  const child = spawn(command,args, {env:{...process.env, ...env},stdio:['pipe','pipe','inherit']});
   t.after(()=>child.kill());
   const lines = readline.createInterface({input:child.stdout});
   const pending = new Map(); let next = 0;
@@ -154,4 +157,17 @@ test('provisioning requires sustained demand, spare memory, a safe adapter and a
   assert.equal(check(),'pending_verification');
   state.settings.maxVirtualDisplays = 1;
   assert.equal(check(),'display_limit');
+});
+
+test('concurrent connections isolate overlapping request IDs and survive peer exit', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'workspace-clients-'));
+  t.after(() => fs.rmSync(dir,{recursive:true,force:true}));
+  const clients = await Promise.all(['one','two','three'].map(name =>
+    connect(t,{AGENT_WORKSPACES_DATA_DIR:dir,AGENT_WORKSPACES_AGENT_ID:name})));
+  const replies = await Promise.all(clients.map(client => client.call('workspace_catalog')));
+  assert.deepEqual(replies.map(r => r.payload.agentId), ['one','two','three']);
+  const gone = new Promise(resolve => clients[0].child.once('exit',resolve));
+  clients[0].child.kill();
+  await gone;
+  assert.equal((await clients[1].call('workspace_status')).payload.agentId,'two');
 });

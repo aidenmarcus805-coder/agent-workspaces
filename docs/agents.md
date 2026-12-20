@@ -7,13 +7,13 @@ All clients use the same executable and tool definitions. No model vendor SDK is
 For Codex, run from the repository root:
 
 ```powershell
-codex mcp add agent_workspaces -- node "$PWD/packages/mcp/server.cjs"
+codex mcp add agent_workspaces -- "$PWD/build/WorkspaceRelay.exe"
 ```
 
 For Claude Code:
 
 ```powershell
-claude mcp add --scope user agent-workspaces -- node "$PWD/packages/mcp/server.cjs"
+claude mcp add --scope user agent-workspaces -- "$PWD/build/WorkspaceRelay.exe"
 ```
 
 For Gemini CLI, merge the following into `~/.gemini/settings.json` under `mcpServers`. Other MCP clients can use the same command and arguments.
@@ -22,8 +22,8 @@ For Gemini CLI, merge the following into `~/.gemini/settings.json` under `mcpSer
 {
   "mcpServers": {
     "agent-workspaces": {
-      "command": "node",
-      "args": ["C:/path/to/agent-workspaces/packages/mcp/server.cjs"]
+      "command": "C:/path/to/agent-workspaces/build/WorkspaceRelay.exe",
+      "args": []
     }
   }
 }
