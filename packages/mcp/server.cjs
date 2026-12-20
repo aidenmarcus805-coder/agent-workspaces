@@ -41,6 +41,11 @@ const {
   frameInWorkspace
 } = require('../manager/state.cjs');
 
+const {allocate, alive, protectedWork} = require('../manager/allocation.cjs');
+const {provision} = require('../manager/provision.cjs');
+const android = require('../manager/android.cjs');
+const {hyperv} = require('../manager/hyperv.cjs');
+
 const CUA_BIN = process.env.CUA_DRIVER_BIN || path.join(
   process.env.LOCALAPPDATA || '',
   'Programs', 'Cua', 'cua-driver', 'bin', 'cua-driver.exe'
@@ -430,7 +435,7 @@ function assertOwnership(admission, where) {
   }
   const ws = state.workspaces[admission.id];
   if (!ws) throw new ScopeError('workspace_unassigned', `${where}: the workspace was removed; no input was sent.`, { workspace: admission.id });
-  if (ws.assignedThreadId !== AGENT_ID) throw new ScopeError('workspace_owner_changed', 'Workspace owner changed.');
+  if (ws.assignedThreadId !== AGENT_ID || (ws.reservation && ws.reservation.pid !== process.pid)) throw new ScopeError('workspace_owner_changed', 'Workspace owner changed.');
   if (ws.connected === false) throw disconnectedError(ws);
   if (ws.status === 'takeover') {
     throw new ScopeError('workspace_takeover',
@@ -884,6 +889,7 @@ function publicWorkspace(ws) {
     id: ws.id,
     label: ws.label,
     routeApps: ws.routeApps || [],
+    mode: ws.reservation?.mode || (ws.assignedThreadId ? 'persistent' : null),
     display: ws.display,
     bounds: ws.bounds,
     status: ws.status,
@@ -943,7 +949,7 @@ childRl.on('line', line => {
   if (meta?.method === 'initialize' && msg.result) {
     msg.result.serverInfo = {name:'agent-workspaces',version:'0.1.0'};
     msg.result.capabilities = {tools:{}};
-    msg.result.instructions = LEGACY_BRIDGE ? 'Inspect existing workspaces with workspace_catalog. Existing monitor owners continue using the installed workspace tools.' : 'Use APIs or CLI for non-GUI tasks. For necessary GUI tasks, call workspace_catalog, reserve an empty existing workspace with workspace_acquire and a reason, inspect the workspace, then use only scoped window tools. Release after closing or returning windows.';
+    msg.result.instructions = LEGACY_BRIDGE ? 'Inspect existing workspaces with workspace_catalog. Existing monitor owners continue using the installed workspace tools.' : 'Use APIs or CLI for non-GUI tasks. For necessary GUI tasks, call workspace_catalog, reserve an empty existing workspace with workspace_acquire and a reason, inspect the workspace, then use only scoped window tools. Use wait for temporary contention. Use workspace_vm for Android tests. Release temporary reservations after closing or returning windows.';
   }
   if (meta?.method === 'tools/list' && Array.isArray(msg.result?.tools)) {
     const workspaceProp = workspaceProperty();
@@ -953,7 +959,18 @@ childRl.on('line', line => {
         ? { ...t, inputSchema: { ...t.inputSchema, properties: { ...(t.inputSchema.properties || {}), workspace: workspaceProp } } }
         : t));
     tools.unshift({name:'workspace_catalog', description:'List workspace monitors and their availability. Use workspace_acquire to reserve an available monitor for a GUI task.', inputSchema:{type:'object',properties:{},additionalProperties:false}},
-      {name:'workspace_acquire', description:'Reserve an existing available workspace for this agent. Requires an otherwise empty monitor. No virtual displays are created.',inputSchema:{type:'object',properties:{workspace:workspaceProp,reason:{type:'string',minLength:1}},required:['reason'],additionalProperties:false}},
+      {
+        name:'workspace_acquire',
+        description:'Reuse your workspace or reserve one empty display. Use pooled for temporary GUI tasks. Set wait to join the queue and retry while needed. Provision only for sustained GUI demand.',
+        inputSchema:{type:'object',properties:{
+          workspace:workspaceProp, reason:{type:'string',minLength:1},
+          mode:{type:'string',enum:['pooled','dedicated']},
+          wait:{type:'boolean'}, allowProvision:{type:'boolean'}
+        },required:['reason'],additionalProperties:false}
+      },
+      {name:'workspace_cancel', description:'Leave the display queue.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
+      {name:'workspace_vm', description:'Manage a headless Android test VM or a configured dedicated Hyper-V guest. Android stop discards test changes. Hyper-V stop saves the guest for its owner.',
+        inputSchema:{type:'object',properties:{provider:{type:'string',enum:['android','hyperv']},action:{type:'string',enum:['start','status','stop']},reason:{type:'string'}},required:['action'],additionalProperties:false}},
       {name:'workspace_release', description:'Release this agent’s workspace after its windows have been closed or moved out by the human.',inputSchema:{type:'object',properties:{},additionalProperties:false}});
     tools.unshift({
       name: 'workspace_status',
@@ -1017,60 +1034,70 @@ async function handleToolCall(msg) {
   if (toolName === 'workspace_catalog') {
     const windows = await fetchLiveWindows(true).catch(() => null);
     const projects = new Set(Object.values(state.projects));
+    const busy = protectedWork();
     const workspaces = workspaceIds(state).map(id => {
       const ws = state.workspaces[id];
       let availability = 'available';
       if (!ws.connected) availability = 'disconnected';
       else if (ws.status !== 'active') availability = ws.status;
       else if (ws.assignedThreadId) availability = ws.assignedThreadId === AGENT_ID ? 'owned' : 'assigned';
-      else if (leaseLive(ws.activeLease)) availability = 'busy';
+      else if (busy.has(id) || leaseLive(ws.activeLease)) availability = 'busy';
       else if (projects.has(id)) availability = 'project';
       else if (!windows) availability = 'unknown';
-      else if (windows.some(win => windowInWorkspace(win, ws))) availability = 'occupied';
+      else if (windows.some(win => windowInWorkspace({...win,minimized:false}, ws))) availability = 'occupied';
       else if (ws.routeApps?.length) availability = 'explicit-only';
       return {...publicWorkspace(ws), availability};
     });
-    sendToClient(makeToolOk(msg.id, {agentId: AGENT_ID, legacyBridge: LEGACY_BRIDGE, workspaces}));
+    sendToClient(makeToolOk(msg.id, {agentId: AGENT_ID, legacyBridge: LEGACY_BRIDGE, workspaces,
+      androidAvailable:android.enabled(), hypervConfigured:!!state.settings.hypervTemplate, queueDepth:(state.waiters || []).filter(t => t.until > Date.now() && alive(t.pid)).length,
+      displayLimit:state.settings.maxVirtualDisplays || 0, provisioning:!!state.settings.allowAdapterReload}));
     return;
   }
-  if (toolName === 'workspace_acquire' || toolName === 'workspace_release') {
-    if (LEGACY_BRIDGE) throw new ScopeError('legacy_bridge', 'The installed switcher manages these screens. This compatibility connection supports catalog and existing owner status.');
-    const owned = Object.values(state.workspaces).find(ws => ws.assignedThreadId === AGENT_ID);
-    const releasing = toolName === 'workspace_release';
-    const reason = typeof args.reason === 'string' ? args.reason.trim() : '';
-    if (!releasing && !reason) throw new ScopeError('reason_required', 'Describe the GUI task requiring a workspace.');
-    const candidates = owned || releasing ? [owned] : workspaceIds(state)
-      .map(id => state.workspaces[id])
-      .filter(ws => !ws.assignedThreadId && !Object.values(state.projects).includes(ws.id) &&
-        (explicitWorkspace || !ws.routeApps?.length));
-    const live = await fetchLiveWindows(true);
-    const candidate = candidates.find(ws => {
-      if (!ws || (explicitWorkspace && ws.id !== explicitWorkspace)) return false;
-      if (!ws.connected || ws.status !== 'active' || leaseLive(ws.activeLease)) return false;
-      return (!releasing && owned === ws) || !live.some(win => windowInWorkspace(win, ws));
-    });
-    if (!candidate) throw new ScopeError('workspace_unavailable', 'No matching active, empty, available workspace. Existing windows and owners are preserved.');
-    const updated = updateState(current => {
-      const ws = current.workspaces[candidate.id];
-      if (!ws || ws.generation !== candidate.generation || ws.status !== 'active' || !ws.connected || !sameBounds(ws.bounds,candidate.bounds) || leaseLive(ws.activeLease) || ws.assignedThreadId !== candidate.assignedThreadId) throw new ScopeError('workspace_changed', 'Workspace changed during reservation.');
-      if (owned && !releasing) return false;
-      if (!releasing && (Object.values(current.projects).includes(ws.id) || (!explicitWorkspace && ws.routeApps?.length))) {
-        throw new ScopeError('workspace_changed', 'Workspace routing changed during reservation.');
+  if (['workspace_acquire','workspace_release','workspace_vm','workspace_cancel'].includes(toolName)) {
+    if (LEGACY_BRIDGE) throw new ScopeError('legacy_bridge', 'This compatibility connection is read-only.');
+    const reason = typeof args.reason === 'string' ? args.reason.trim().slice(0,200) : '';
+    if (toolName === 'workspace_vm') {
+      let result;
+      if (!['start','status','stop'].includes(args.action) || (args.action === 'start' && !reason)) {
+        throw new ScopeError('invalid_vm_request','Specify status, stop or start with a task reason.');
       }
-      if (!releasing && Object.values(current.workspaces).some(other => other.id !== ws.id && other.assignedThreadId === AGENT_ID)) throw new ScopeError('already_assigned', 'Agent already owns a workspace.');
-      ws.assignedThreadId = releasing ? null : AGENT_ID;
-      ws.assignedThreadTitle = releasing ? null : reason.slice(0,200);
-      ws.generation++;
-      ws.updatedAt = Date.now();
-      if (releasing) delete current.threads[AGENT_ID]; else current.threads[AGENT_ID] = ws.id;
-    });
-    sendToClient(makeToolOk(msg.id, {agentId:AGENT_ID, workspace:publicWorkspace(updated.workspaces[candidate.id]), released:releasing}));
+      if (args.provider === 'hyperv') result = await hyperv(AGENT_ID,args.action,reason);
+      else if (args.provider !== undefined && args.provider !== 'android') throw new ScopeError('invalid_provider','Unknown VM provider.');
+      else if (args.action === 'status') result = android.status(AGENT_ID);
+      else if (args.action === 'start') result = android.start(AGENT_ID, reason);
+      else result = await android.stop(AGENT_ID);
+      sendToClient(makeToolOk(msg.id,result));
+      return;
+    }
+    if (toolName === 'workspace_cancel') {
+      updateState(current => {
+        current.waiters = (current.waiters || []).filter(t => t.owner !== AGENT_ID);
+      });
+      sendToClient(makeToolOk(msg.id,{queued:false}));
+      return;
+    }
+    const release = toolName === 'workspace_release';
+    const mode = args.mode ?? 'pooled';
+    if (!release && !reason) throw new ScopeError('reason_required','Describe the GUI task requiring a workspace.');
+    if (!['pooled','dedicated'].includes(mode)) throw new ScopeError('invalid_mode','Choose pooled or dedicated.');
+    const windows = await fetchLiveWindows(true);
+    const result = allocate({owner:AGENT_ID, requested:explicitWorkspace, mode, reason,
+      wait:args.wait === true, release, windows, snapshot:state});
+    if (!result.workspace && !result.queued) throw new ScopeError('workspace_unavailable','No free matching workspace. Use wait to queue.');
+    if (result.queued && args.allowProvision === true && args.wait === true && !explicitWorkspace) {
+      result.provisioning = await provision(AGENT_ID,windows);
+    }
+    if (result.workspace) result.workspace = publicWorkspace(result.workspace);
+    sendToClient(makeToolOk(msg.id,{agentId:AGENT_ID,...result}));
     return;
   }
   const resolved = resolveWorkspace(state, { explicitWorkspace, threadId: AGENT_ID });
   let workspace = resolved?.workspace || null;
   if (workspace && (workspace.assignedThreadId !== AGENT_ID || (explicitWorkspace && explicitWorkspace !== workspace.id))) workspace = null;
 
+  if (workspace?.reservation && workspace.reservation.pid !== process.pid) {
+    throw new ScopeError('workspace_session_changed','Reconnect through workspace_acquire before using an owned reservation.');
+  }
   if (toolName === 'workspace_status') {
     const base = { agentId: AGENT_ID, legacyBridge: LEGACY_BRIDGE };
     if (!workspace) {

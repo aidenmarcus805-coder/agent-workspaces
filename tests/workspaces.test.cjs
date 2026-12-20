@@ -25,12 +25,15 @@ async function connect(t, env) {
   const init=await request('initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'workspace-test',version:'0.1.0'}});
   assert.ok(init.result);
   child.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})+'\n');
-  return {request, async call(name,args={}){const response=await request('tools/call',{name,arguments:args});return {error:response.result.isError,payload:JSON.parse(response.result.content[0].text)};}};
+  return {child, request, async call(name,args={}){const response=await request('tools/call',{name,arguments:args});return {error:response.result.isError,payload:JSON.parse(response.result.content[0].text)};}};
 }
 test('MCP catalog, durable reservation, owner fencing and release', async t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'agent-workspaces-test-'));
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   const a=await connect(t,{AGENT_WORKSPACES_DATA_DIR:dir,AGENT_WORKSPACES_AGENT_ID:'test-agent-a'});
+  const vm = await a.call('workspace_vm',{provider:'hyperv',action:'status'});
+  assert.equal(vm.payload.state,'disabled');
+  assert.equal((await a.call('workspace_vm',{provider:'android',action:'start'})).error,true);
   const first=await a.call('workspace_catalog');assert.deepEqual(first.payload.workspaces,[]);
   const state=JSON.parse(fs.readFileSync(path.join(dir,'state.json')));
   // Synthetic geometry, used solely for reservation tests. Never send GUI input.
@@ -92,4 +95,63 @@ test('live custom layout, routing and ownership survive edits', async t => {
   assert.equal(cli('route','lab-2').status,0);
   assert.equal((await client.call('workspace_acquire',{reason:'Reuse'})).payload.workspace.id,'lab-2');
   assert.equal((await client.call('workspace_release')).payload.released,true);
+});
+
+test('pooled queue respects FIFO, cancellation, crash grace and dedicated ownership', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'workspace-queue-'));
+  t.after(() => fs.rmSync(dir,{recursive:true,force:true}));
+  const client = name => connect(t,{AGENT_WORKSPACES_DATA_DIR:dir, AGENT_WORKSPACES_AGENT_ID:name});
+  const a = await client('alpha');
+  const b = await client('beta');
+  const c = await client('gamma');
+  const file = path.join(dir,'state.json');
+  const ws = {id:'pool',display:'test',bounds:{x:100000,y:100000,width:500,height:500},
+    connected:true,status:'active',generation:1,assignedThreadId:null};
+  fs.writeFileSync(file,JSON.stringify({workspaces:{pool:ws}}));
+  const ask = {reason:'GUI regression', wait:true};
+  assert.equal((await a.call('workspace_acquire',ask)).payload.workspace.mode,'pooled');
+  assert.equal((await b.call('workspace_acquire',ask)).payload.position,1);
+  assert.equal((await c.call('workspace_acquire',ask)).payload.position,2);
+  assert.equal((await c.call('workspace_cancel')).payload.queued,false);
+  const exited = new Promise(resolve => a.child.once('exit',resolve));
+  a.child.kill();
+  await exited;
+  assert.equal((await b.call('workspace_acquire',ask)).payload.queued,true);
+  const age = () => {
+    const state = JSON.parse(fs.readFileSync(file));
+    state.workspaces.pool.reservation.missingSince = Date.now() - 60000;
+    fs.writeFileSync(file,JSON.stringify(state));
+  };
+  age();
+  const waiting = await c.call('workspace_acquire',{...ask,allowProvision:true});
+  assert.equal(waiting.payload.position,2);
+  assert.equal(waiting.payload.provisioning,'adapter_reload_disabled');
+  assert.equal((await b.call('workspace_acquire',{...ask,mode:'dedicated'})).payload.workspace.mode,'dedicated');
+  const stopped = new Promise(resolve => b.child.once('exit',resolve));
+  b.child.kill();
+  await stopped;
+  age();
+  assert.equal((await c.call('workspace_acquire',ask)).payload.queued,true);
+  const resumed = await client('beta');
+  assert.equal((await resumed.call('workspace_acquire',ask)).payload.reused,true);
+  assert.equal((await resumed.call('workspace_release')).payload.released,true);
+  assert.equal((await c.call('workspace_acquire',ask)).payload.workspace.id,'pool');
+  assert.equal((await c.call('workspace_release')).payload.released,true);
+});
+
+test('provisioning requires sustained demand, spare memory, a safe adapter and a hard cap', () => {
+  const {decision} = require('../packages/manager/provision.cjs');
+  const ws = {id:'one',connected:true,displayKey:'DISPLAY#MTT1',status:'active',routeApps:['app.exe'],
+    bounds:{x:0,y:0,width:800,height:600}};
+  const state = {settings:{allowAdapterReload:true,maxVirtualDisplays:2},workspaces:{one:ws},projects:{},
+    waiters:[{owner:'test',since:0,until:90000}]};
+  const check = (windows=[],time=31000,ram=8e9) => decision(state,windows,new Set(),'test',time,1,ram);
+  assert.equal(check([],1000),'wait_for_pool');
+  assert.equal(check([],31000,1),'memory_pressure');
+  assert.equal(check([{bounds:ws.bounds}]),'adapter_busy');
+  assert.equal(check(),'provision');
+  state.displayRequest = {};
+  assert.equal(check(),'pending_verification');
+  state.settings.maxVirtualDisplays = 1;
+  assert.equal(check(),'display_limit');
 });

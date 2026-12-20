@@ -38,7 +38,7 @@ Restart or refresh the client MCP connection. An optional `AGENT_WORKSPACES_AGEN
 3. Call `workspace_acquire` with `reason` and optionally `workspace`. Do this only if the task needs a desktop app. If unavailable, continue with independent non-GUI work or ask the operator to provision a display.
 4. Call `workspace_status`, `list_windows`, and then the scoped read/action tools using window IDs returned by the server. Respect pause and takeover immediately.
 5. To launch a GUI process from the shell, set `AGENT_WORKSPACES_AGENT_ID` to the returned agent ID and run `node packages/cli/index.cjs run -- <command> <args>`. The installed desktop switcher places windows belonging to the claimed process tree on its display.
-6. Close or return task windows and call `workspace_release`. A reservation persists if the connection dies, allowing the owner to reconnect with the same identity; a new agent cannot take it automatically.
+6. Close or return task windows and call `workspace_release`. Use dedicated mode for persistence. The allocator can reclaim empty pooled reservations after a disconnect. See [resource management](resources.md).
 
 The server currently exposes individual scoped CUA tools. The extracted native launch and batch implementations are retained pending validation of the portable interface. Use the process launcher for new GUI processes. Treat the shared state as local coordination, not a security boundary.
 

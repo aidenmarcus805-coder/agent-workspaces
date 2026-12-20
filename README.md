@@ -62,6 +62,6 @@ The agent discovers available displays, explains its GUI task, reserves an avail
 - Human pause, takeover, preview and window transfer controls inherited from the existing switcher.
 - Compatibility catalog for existing workspace layouts.
 
-Automatic display creation, a task queue for pooled displays, VM provisioning, a production installer, and live migration of existing owners are planned. Same-session workspaces are a GUI routing mechanism; they share the OS, files and processes. A VM backend will be needed for isolation of untrusted tasks.
+The allocator supports queued pooled reservations, dedicated assignments, guarded virtual display expansion, a headless Android test device and an optional Hyper-V guest. See [resource management](docs/resources.md) for configuration, recovery and limitations. Same-session workspaces are a GUI routing mechanism; they share the OS, files and processes. A VM backend will be needed for isolation of untrusted tasks.
 
 Licensed under [MPL 2.0](LICENSE). See [third-party components](NOTICE.md).

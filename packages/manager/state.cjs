@@ -264,6 +264,7 @@ function assignThread(threadId, workspaceId, title = null) {
       if (normalizeThreadId(ws.assignedThreadId) === tid && ws.id !== wsId) {
         requireIdle(ws);
         ws.generation++;
+        delete ws.reservation;
         ws.assignedThreadId = null;
         ws.assignedThreadTitle = null;
         ws.updatedAt = now;
