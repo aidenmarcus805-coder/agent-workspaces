@@ -745,7 +745,7 @@ namespace Quartz.WorkspaceSwitcher
         // Ownership generation (state.cjs): bumped by every status transition.
         public long Generation = 1;
         public string AssignedThreadTitle;
-        public object[] AllowedApps;
+        public object[] RouteApps;
     }
 
     class ActivityInfo
@@ -961,7 +961,7 @@ namespace Quartz.WorkspaceSwitcher
                 ws.Generation = Json.Num(w, "generation", 1);
                 ws.AssignedThreadTitle = Json.Str(w, "assignedThreadTitle");
                 object apps;
-                if (w.TryGetValue("allowedApps", out apps)) ws.AllowedApps = apps as object[];
+                if (w.TryGetValue("routeApps", out apps)) ws.RouteApps = apps as object[];
                 object connected;
                 ws.Connected = !(w.TryGetValue("connected", out connected) && connected is bool && !(bool)connected);
                 list.Add(ws);
@@ -1110,8 +1110,18 @@ namespace Quartz.WorkspaceSwitcher
                     if (match != null && (match.Primary || used.Contains(match.DeviceName))) match = null;
                     if (match == null)
                     {
-                        if (SetIfDifferent(ws, "connected", false)) changed = true;
+                        if (SetIfDifferent(ws, "connected", false))
+                        {
+                            ws["generation"] = Json.Num(ws, "generation", 1) + 1;
+                            changed = true;
+                        }
                         continue;
+                    }
+                    if (BoundsOf(ws) != match.Bounds || !SameId(Json.Str(ws, "display"), match.DeviceName) ||
+                        !object.Equals(ws.ContainsKey("connected") ? ws["connected"] : null, true))
+                    {
+                        ws["generation"] = Json.Num(ws, "generation", 1) + 1;
+                        changed = true;
                     }
                     used.Add(match.DeviceName);
                     if (SetIfDifferent(ws, "display", match.DeviceName)) changed = true;
@@ -2690,20 +2700,7 @@ namespace Quartz.WorkspaceSwitcher
     // claimed generation. A window is moved at most once, so one the user has
     // since placed is never touched again. Claims of dead processes are dropped.
     //
-    // Auto-home covers Quartz Editor dev windows started without ws-run: a
-    // shell hook reports each new top-level window; one owned by "Quartz
-    // Editor.exe" or by an electron.exe whose command line names editor-main
-    // arms the same timer for ArmMs. Armed ticks centre each such window once
-    // on the Editor workspace if it is active, connected and still at the
-    // generation it had when the window was first seen. The switcher's start
-    // arms it too, so a dev window already open on the wrong monitor is homed.
-    //
-    // The same once-per-window homing covers Premiere: any window of "Adobe
-    // Premiere Pro.exe" goes to the Engine workspace, and an owned window
-    // (panel, plugin, dialog) goes to the workspace holding its root owner.
-    // An owned window seen appearing (EVENT_OBJECT_SHOW) follows its owner to
-    // any workspace; the start and armed sweeps home existing ones only to
-    // Engine, so a window the user already placed elsewhere is left alone.
+    // Explicit executable routes apply to new windows. Process claims take precedence.
     sealed class ClaimHomer : IDisposable
     {
         const int PollMs = 250;
@@ -2750,9 +2747,6 @@ namespace Quartz.WorkspaceSwitcher
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "QueryFullProcessImageNameW")]
         static extern bool QueryFullProcessImageName(IntPtr process, uint flags, StringBuilder name, ref uint size);
 
-        [DllImport("ntdll.dll")]
-        static extern int NtQueryInformationProcess(IntPtr process, int infoClass, IntPtr info, int length, out int returned);
-
         delegate void WinEventProc(IntPtr hook, uint ev, IntPtr hWnd, int idObject, int idChild, uint thread, uint time);
 
         [DllImport("user32.dll")]
@@ -2764,9 +2758,6 @@ namespace Quartz.WorkspaceSwitcher
         const uint EVENT_OBJECT_SHOW = 0x8002;
         const uint WINEVENT_SKIPOWNPROCESS = 0x2;
         const uint GA_ROOT = 2;
-        const string PremiereExe = "Adobe Premiere Pro.exe";
-
-        const int ProcessCommandLineInformation = 60;
         const uint TH32CS_SNAPPROCESS = 0x2;
         const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
         const uint STILL_ACTIVE = 259;
@@ -2785,15 +2776,12 @@ namespace Quartz.WorkspaceSwitcher
         readonly WinTimer timer = new WinTimer();
         readonly HashSet<IntPtr> homed = new HashSet<IntPtr>();
         // Auto-home memory, kept until exit: windows already placed once (by
-        // a claim or auto-home) and the Editor generation at first sight.
+        // a claim or auto-home) and the workspace generation at first sight.
         readonly HashSet<IntPtr> autoHomed = new HashSet<IntPtr>();
         readonly Dictionary<IntPtr, KeyValuePair<string, long>> firstSeen = new Dictionary<IntPtr, KeyValuePair<string, long>>();
         // Owned windows seen appearing, and the last gate logged per window.
         readonly HashSet<IntPtr> fresh = new HashSet<IntPtr>();
         readonly Dictionary<IntPtr, string> gated = new Dictionary<IntPtr, string>();
-        // pid -> (creation time, Kind*)
-        readonly Dictionary<uint, KeyValuePair<long, int>> devCache = new Dictionary<uint, KeyValuePair<long, int>>();
-        const int KindNone = 0, KindEditor = 1, KindPremiere = 2;
         readonly ShellHook hook;
         readonly WinEventProc showProc;
         readonly IntPtr showHook;
@@ -2812,8 +2800,7 @@ namespace Quartz.WorkspaceSwitcher
         }
 
         // Windows a claim already had when the switcher started may have been
-        // placed by the user since: treat them as homed. Dev windows already
-        // open are auto-homed.
+        // placed by the user since: treat them as homed. Existing windows retain their placement.
         public void Prime()
         {
             armedUntil = DateTime.UtcNow.AddMilliseconds(ArmMs);
@@ -2822,7 +2809,8 @@ namespace Quartz.WorkspaceSwitcher
 
         void OnWindowCreated(IntPtr hWnd)
         {
-            if (ProcessKind(WindowScan.Pid(hWnd)) == KindNone) return;
+            if (RouteFor(WindowScan.Pid(hWnd), state.Load()) == null) return;
+            fresh.Add(hWnd);
             Arm();
         }
 
@@ -2931,21 +2919,38 @@ namespace Quartz.WorkspaceSwitcher
             }
         }
 
-        // The workspace a window auto-homes to, or null. An owned window
-        // follows its root owner's workspace when seen appearing, or Engine's
-        // in a sweep; else Premiere windows go to Engine and unowned Editor
-        // dev windows to Editor.
+        // Only newly observed windows follow an owner or explicit route.
         WorkspaceInfo Target(IntPtr hWnd, uint pid, bool owned, List<WorkspaceInfo> spaces)
         {
-            int kind = Environment.GetEnvironmentVariable("AGENT_WORKSPACES_QUARTZ_COMPAT") == "1" ? ProcessKind(pid) : 0;
-            if (owned)
+            if (!fresh.Contains(hWnd)) return null;
+            return owned ? OwnerWorkspace(hWnd, spaces) : RouteFor(pid, spaces);
+        }
+
+        internal static WorkspaceInfo RouteFor(uint pid, List<WorkspaceInfo> spaces)
+        {
+            if (!spaces.Exists(delegate(WorkspaceInfo ws) { return ws.RouteApps != null && ws.RouteApps.Length > 0; })) return null;
+            IntPtr process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+            if (process == IntPtr.Zero) return null;
+            try
             {
-                WorkspaceInfo ws = OwnerWorkspace(hWnd, spaces);
-                if (ws != null && (fresh.Contains(hWnd) || kind == KindPremiere || (kind != 0 && ws == EngineWorkspace(spaces)))) return ws;
+                StringBuilder path = new StringBuilder(32768);
+                uint size = (uint)path.Capacity;
+                if (!QueryFullProcessImageName(process, 0, path, ref size)) return null;
+                string exe = Path.GetFileName(path.ToString());
+                WorkspaceInfo match = null;
+                foreach (WorkspaceInfo ws in spaces)
+                {
+                    if (ws.RouteApps == null) continue;
+                    foreach (object entry in ws.RouteApps)
+                    {
+                        if (!exe.Equals(entry as string, StringComparison.OrdinalIgnoreCase)) continue;
+                        if (match != null && match != ws) return null;
+                        match = ws;
+                    }
+                }
+                return match;
             }
-            if (kind == KindPremiere) return EngineWorkspace(spaces);
-            if (kind == KindEditor && !owned) return EditorWorkspace(spaces);
-            return null;
+            finally { CloseHandle(process); }
         }
 
         // The workspace holding a visible, unminimized root owner. The owner
@@ -2964,22 +2969,6 @@ namespace Quartz.WorkspaceSwitcher
             foreach (WorkspaceInfo ws in spaces)
             {
                 if (WindowScan.Belongs(r, ws.Bounds)) return ws;
-            }
-            return null;
-        }
-
-        // Workspace "engine", else the one that allows Premiere.
-        static WorkspaceInfo EngineWorkspace(List<WorkspaceInfo> spaces)
-        {
-            WorkspaceInfo ws = StateStore.Find(spaces, "engine");
-            if (ws != null) return ws;
-            foreach (WorkspaceInfo w in spaces)
-            {
-                if (w.AllowedApps == null) continue;
-                foreach (object a in w.AllowedApps)
-                {
-                    if (PremiereExe.Equals(a as string, StringComparison.OrdinalIgnoreCase)) return w;
-                }
             }
             return null;
         }
@@ -3019,75 +3008,6 @@ namespace Quartz.WorkspaceSwitcher
             Home(hWnd, ws.Bounds);
             Log.Write("autohome hwnd=" + hWnd.ToInt64() + " pid=" + pid + " ws=" + ws.Id + " gen=" + seen.Value + " " +
                 before + " -> " + WindowScan.Rect(hWnd));
-        }
-
-        // Workspace "editor", else the one whose thread names editor-main.
-        static WorkspaceInfo EditorWorkspace(List<WorkspaceInfo> spaces)
-        {
-            WorkspaceInfo ws = StateStore.Find(spaces, "editor");
-            if (ws != null) return ws;
-            foreach (WorkspaceInfo w in spaces)
-            {
-                if (w.AssignedThreadTitle != null && w.AssignedThreadTitle.IndexOf("editor-main", StringComparison.OrdinalIgnoreCase) >= 0) return w;
-            }
-            return null;
-        }
-
-        // KindEditor: "Quartz Editor.exe", or electron.exe with editor-main in
-        // its command line. KindPremiere: Premiere. Cached per pid, keyed by
-        // creation time against pid reuse.
-        int ProcessKind(uint pid)
-        {
-            IntPtr h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
-            if (h == IntPtr.Zero) return KindNone;
-            try
-            {
-                long creation, exit, kernel, user;
-                if (!GetProcessTimes(h, out creation, out exit, out kernel, out user)) return KindNone;
-                KeyValuePair<long, int> hit;
-                if (devCache.TryGetValue(pid, out hit) && hit.Key == creation) return hit.Value;
-                int kind = KindNone;
-                StringBuilder sb = new StringBuilder(1024);
-                uint size = (uint)sb.Capacity;
-                if (QueryFullProcessImageName(h, 0, sb, ref size))
-                {
-                    string exe = Path.GetFileName(sb.ToString());
-                    if (exe.Equals("Quartz Editor.exe", StringComparison.OrdinalIgnoreCase)) kind = KindEditor;
-                    else if (exe.Equals(PremiereExe, StringComparison.OrdinalIgnoreCase)) kind = KindPremiere;
-                    else if (exe.Equals("electron.exe", StringComparison.OrdinalIgnoreCase))
-                    {
-                        string cmd = CommandLine(h);
-                        if (cmd != null && cmd.IndexOf("editor-main", StringComparison.OrdinalIgnoreCase) >= 0) kind = KindEditor;
-                    }
-                }
-                if (devCache.Count > 512) devCache.Clear();
-                devCache[pid] = new KeyValuePair<long, int>(creation, kind);
-                return kind;
-            }
-            finally
-            {
-                CloseHandle(h);
-            }
-        }
-
-        // UNICODE_STRING header (Length, MaximumLength, Buffer) then its text.
-        static string CommandLine(IntPtr process)
-        {
-            int length;
-            NtQueryInformationProcess(process, ProcessCommandLineInformation, IntPtr.Zero, 0, out length);
-            if (length <= 0 || length > 1 << 20) return null;
-            IntPtr buf = Marshal.AllocHGlobal(length);
-            try
-            {
-                if (NtQueryInformationProcess(process, ProcessCommandLineInformation, buf, length, out length) != 0) return null;
-                int bytes = (ushort)Marshal.ReadInt16(buf);
-                IntPtr text = Marshal.ReadIntPtr(buf, IntPtr.Size);
-                return text == IntPtr.Zero ? null : Marshal.PtrToStringUni(text, bytes / 2);
-            }
-            finally
-            {
-                Marshal.FreeHGlobal(buf);
-            }
         }
 
         // Receives HSHELL_WINDOWCREATED for new top-level unowned windows.
@@ -3311,7 +3231,7 @@ namespace Quartz.WorkspaceSwitcher
             firstSeen.Clear();
             fresh.Clear();
             gated.Clear();
-            devCache.Clear();
+
         }
     }
 
@@ -3320,12 +3240,8 @@ namespace Quartz.WorkspaceSwitcher
         const int HK_PREV = 1;
         const int HK_NEXT = 2;
         const int HK_MAIN = 3;
-        const int HK_EDITOR = 4;
-        const int HK_ENGINE = 5;
         const int HK_PREV_ALT = 6;
         const int HK_NEXT_ALT = 7;
-        const int HK_FLING_EDITOR = 8;
-        const int HK_FLING_ENGINE = 9;
         const int HK_DOCK = 10;
 
         readonly StateStore state = new StateStore();
@@ -3378,7 +3294,7 @@ namespace Quartz.WorkspaceSwitcher
             menu.Opening += delegate(object s, System.ComponentModel.CancelEventArgs e) { BuildMenu(); e.Cancel = false; };
             BuildMenu();
             tray.ContextMenuStrip = menu;
-            tray.DoubleClick += delegate { overlay.GoWorkspace(WorkspaceIdFor(null, 0)); };
+            tray.DoubleClick += delegate { overlay.GoWorkspace(WorkspaceIdFor(0)); };
             tray.Visible = true;
 
             int recovered = TakeoverManager.Recover(state);
@@ -3432,7 +3348,7 @@ namespace Quartz.WorkspaceSwitcher
                     try
                     {
                         tray.ShowBalloonTip(4500, "Workspace Switcher is ready",
-                            "Ctrl+Alt+E  Editor   " + Glass.Dot + "   Ctrl+Alt+G  Engine   " + Glass.Dot + "   Ctrl+Alt+M  Main   " + Glass.Dot + "   Ctrl+Alt+P  Dock",
+                            "Ctrl+Alt+1-9  View by display order   " + Glass.Dot + "   Ctrl+Alt+M  Main   " + Glass.Dot + "   Ctrl+Alt+P  Dock",
                             ToolTipIcon.None);
                         File.WriteAllText(WelcomeMarker(), "1");
                     }
@@ -3466,10 +3382,12 @@ namespace Quartz.WorkspaceSwitcher
             foreach (WorkspaceInfo ws in state.Load())
             {
                 string id = ws.Id;
-                AddMenuItem(menu, "View " + ws.Label, delegate { overlay.GoWorkspace(id); });
+                string label = ws.Label.Replace("&", "&&");
+                AddMenuItem(menu, "View " + label, delegate { overlay.GoWorkspace(id); });
+                if (ws.Connected) AddMenuItem(menu, "Bring from " + label, delegate { overlay.PickWindow(id); });
+                AddMenuItem(menu, "Rename " + label, delegate { RenameWorkspace(id); });
             }
             menu.Items.Add(new ToolStripSeparator());
-            if (Environment.GetEnvironmentVariable("AGENT_WORKSPACES_QUARTZ_COMPAT") == "1") AddMenuItem(menu, "Bring Quartz Editor to Main", delegate { overlay.BringLocalEditor(); });
             AddMenuItem(menu, "Return to workspace", delegate { overlay.GoMain(); });
             menu.Items.Add(new ToolStripSeparator());
             AddMenuItem(menu, dock.Visible ? "Hide dock" : "Show dock", delegate { ToggleDock(); });
@@ -3477,19 +3395,63 @@ namespace Quartz.WorkspaceSwitcher
             AddMenuItem(menu, "Exit", delegate { OnExitRequested(); });
         }
 
+        void RenameWorkspace(string id)
+        {
+            WorkspaceInfo ws = StateStore.Find(state.Load(), id);
+            if (ws == null) return;
+            using (Form dialog = new Form())
+            {
+                dialog.Text = "Rename workspace";
+                dialog.StartPosition = FormStartPosition.CenterScreen;
+                dialog.FormBorderStyle = FormBorderStyle.FixedDialog;
+                dialog.ClientSize = new Size(360, 88);
+                TextBox name = new TextBox { Text = ws.Label, MaxLength = 40, Left = 12, Top = 12, Width = 336 };
+                Button save = new Button { Text = "Save", Left = 272, Top = 48, DialogResult = DialogResult.OK };
+                dialog.Controls.Add(name);
+                dialog.Controls.Add(save);
+                dialog.AcceptButton = save;
+                if (dialog.ShowDialog() != DialogResult.OK || name.Text.Trim().Length == 0) return;
+                bool renamed = false;
+                bool saved = state.Update(delegate(Dictionary<string, object> root)
+                {
+                    Dictionary<string, object> item = Json.Obj(Json.Obj(root, "workspaces"), id);
+                    if (item == null || Json.Str(item, "label") != ws.Label) return false;
+                    item["label"] = name.Text.Trim();
+                    renamed = true;
+                    return true;
+                });
+                if (!saved || !renamed) MessageBox.Show("The workspace changed. Reopen the menu to try again.");
+            }
+        }
+
         void RegisterHotkeys()
         {
             uint ca = Native.MOD_CONTROL | Native.MOD_ALT;
+            SyncShortcuts(state.Load());
             Reg(HK_NEXT, ca, 0x27);
             bool prev = Reg(HK_PREV, ca, 0x25);
             Reg(HK_MAIN, ca, 0x4D);
-            Reg(HK_EDITOR, ca, 0x45);
-            Reg(HK_ENGINE, ca, 0x47);
             if (!prev) Reg(HK_PREV_ALT, ca, 0x21);
             Reg(HK_NEXT_ALT, ca, 0x22);
-            Reg(HK_FLING_EDITOR, ca | Native.MOD_SHIFT, 0x45);
-            Reg(HK_FLING_ENGINE, ca | Native.MOD_SHIFT, 0x47);
             if (!Reg(HK_DOCK, ca, 0x50)) Reg(HK_DOCK, ca | Native.MOD_SHIFT, 0x50);
+        }
+
+        int registeredSlots;
+        void SyncShortcuts(List<WorkspaceInfo> spaces)
+        {
+            int count = Math.Min(9, spaces.FindAll(delegate(WorkspaceInfo ws) { return ws.Connected; }).Count);
+            uint ca = Native.MOD_CONTROL | Native.MOD_ALT;
+            for (int slot = count; slot < registeredSlots; slot++)
+            {
+                if (hotkeys.Remove(100 + slot)) Native.UnregisterHotKey(overlay.Handle, 100 + slot);
+                if (hotkeys.Remove(200 + slot)) Native.UnregisterHotKey(overlay.Handle, 200 + slot);
+            }
+            for (int slot = registeredSlots; slot < count; slot++)
+            {
+                Reg(100 + slot, ca, (uint)(0x31 + slot));
+                Reg(200 + slot, ca | Native.MOD_SHIFT, (uint)(0x31 + slot));
+            }
+            registeredSlots = count;
         }
 
         bool Reg(int id, uint modifiers, uint vk)
@@ -3500,12 +3462,10 @@ namespace Quartz.WorkspaceSwitcher
             return ok;
         }
 
-        // Prefers the workspace with the given id, else the index-th from the left.
-        string WorkspaceIdFor(string preferred, int index)
+        string WorkspaceIdFor(int index)
         {
             List<WorkspaceInfo> spaces = state.Load();
-            WorkspaceInfo ws = StateStore.Find(spaces, preferred);
-            if (ws != null) return ws.Id;
+            spaces.RemoveAll(delegate(WorkspaceInfo ws) { return !ws.Connected; });
             return index < spaces.Count ? spaces[index].Id : null;
         }
 
@@ -3513,17 +3473,15 @@ namespace Quartz.WorkspaceSwitcher
         {
             if (exiting) return;
             Log.Write("hotkey " + id);
-            if (id == HK_MAIN) overlay.GoMain();
-            else if (id == HK_EDITOR) overlay.GoWorkspace(WorkspaceIdFor("editor", 0));
-            else if (id == HK_ENGINE) overlay.GoWorkspace(WorkspaceIdFor("engine", 1));
+            if (id >= 100 && id < 109) overlay.GoWorkspace(WorkspaceIdFor(id - 100));
+            else if (id >= 200 && id < 209) Fling(WorkspaceIdFor(id - 200));
+            else if (id == HK_MAIN) overlay.GoMain();
             else if (id == HK_NEXT || id == HK_NEXT_ALT) overlay.Cycle(1);
             else if (id == HK_PREV || id == HK_PREV_ALT) overlay.Cycle(-1);
-            else if (id == HK_FLING_EDITOR) Fling(WorkspaceIdFor("editor", 0));
-            else if (id == HK_FLING_ENGINE) Fling(WorkspaceIdFor("engine", 1));
             else if (id == HK_DOCK) ToggleDock();
         }
 
-        // --peek <id> | --control [id] | --bring [id] | --bring-editor | --main | --dock.
+        // --peek <id> | --control [id] | --bring [id] | --pick <id> | --main | --dock.
         // --takeover is Control: no caller can move windows by that name.
         void RunCommand(string[] args)
         {
@@ -3535,7 +3493,7 @@ namespace Quartz.WorkspaceSwitcher
             else if (verb == "--main") overlay.GoMain();
             else if (verb == "--control" || verb == "--takeover") overlay.ControlWorkspace(arg);
             else if (verb == "--bring") overlay.TakeOverWorkspace(arg);
-            else if (verb == "--bring-editor") overlay.BringLocalEditor();
+            else if (verb == "--pick") overlay.PickWindow(arg);
             else if (verb == "--exit") OnExitRequested();
             else if (verb == "--dock") ToggleDock();
         }
@@ -3544,7 +3502,7 @@ namespace Quartz.WorkspaceSwitcher
         void Fling(string targetId)
         {
             WorkspaceInfo ws = StateStore.Find(state.Load(), targetId);
-            if (ws == null) return;
+            if (ws == null || !ws.Connected || ws.Status != "active") return;
             IntPtr fg = Native.GetForegroundWindow();
             if (fg == IntPtr.Zero || WindowScan.Pid(fg) == (uint)myPid) return;
             string cls = Native.GetClassName(fg);
@@ -3633,6 +3591,7 @@ namespace Quartz.WorkspaceSwitcher
             if (stateMissing && File.Exists(state.FilePath)) SyncDisplays();
             List<WorkspaceInfo> spaces = state.Load();
             Dictionary<string, ActivityInfo> activity = state.LoadActivity();
+            SyncShortcuts(spaces);
             overlay.ApplyExternal(spaces, activity);
             if (dock.Visible) dock.SetData(spaces, activity);
 
@@ -3682,6 +3641,7 @@ namespace Quartz.WorkspaceSwitcher
                 List<DisplayInfo> displays = Displays.Enumerate();
                 stateMissing = !File.Exists(state.FilePath);
                 bool changed = state.SyncDisplays(displays);
+                SyncShortcuts(state.Load());
                 state.WriteDisplays(displays);
                 Log.Write("display sync: " + displays.Count + " screens, changed=" + changed);
             }
@@ -4051,7 +4011,7 @@ namespace Quartz.WorkspaceSwitcher
                 segIds.Add(ws.Id);
                 segNames.Add(ws.Label);
             }
-            if (pillTo >= segIds.Count) pillTo = 0;
+            pillTo = SegIndex(currentId);
             LayoutChrome();
         }
 
@@ -4108,6 +4068,17 @@ namespace Quartz.WorkspaceSwitcher
                 int sw = Math.Max(S(20 * Glass.Unit), tw + segPad * 2 + (i > 0 ? dotRoom : 0));
                 widths.Add(sw);
                 total += sw;
+            }
+            int available = Math.Max(1, w - 2 * (edge + inset));
+            if (total > available)
+            {
+                total = 0;
+                for (int i = 0; i < widths.Count; i++)
+                {
+                    widths[i] = Math.Min(widths[i], Math.Max(1, available / widths.Count));
+                    segTextW[i] = Math.Min(segTextW[i], Math.Max(0, widths[i] - dotRoom * 2));
+                    total += widths[i];
+                }
             }
             int pillW = total + inset * 2;
             topPill = new Rectangle(viewport.Left + (viewport.Width - pillW) / 2, Math.Max(edge, viewport.Top - gap - chromeH), pillW, chromeH);
@@ -5016,35 +4987,11 @@ namespace Quartz.WorkspaceSwitcher
             picker.Show(this, new Point(bringRect.Left, bringRect.Bottom));
         }
 
-        public void BringLocalEditor()
+        public void PickWindow(string id)
         {
-            SetSpaces(state.Load());
-            WorkspaceInfo ws = Find("editor");
-            if (ws != null && ws.Connected)
-            {
-                List<IntPtr> matches = new List<IntPtr>();
-                foreach (IntPtr hwnd in WindowScan.TopDown(ws.Bounds))
-                {
-                    if (!string.Equals(Native.GetWindowText(hwnd), "Quartz Editor", StringComparison.OrdinalIgnoreCase)) continue;
-                    try
-                    {
-                        using (Process process = Process.GetProcessById((int)WindowScan.Pid(hwnd)))
-                        {
-                            if (string.Equals(process.ProcessName, "electron", StringComparison.OrdinalIgnoreCase) &&
-                                process.MainModule.FileName.IndexOf(@"\editor-main\node_modules\electron\", StringComparison.OrdinalIgnoreCase) >= 0) matches.Add(hwnd);
-                        }
-                    }
-                    catch (ArgumentException) { } // Window process exited during enumeration.
-                    catch (InvalidOperationException) { }
-                    catch (System.ComponentModel.Win32Exception ex) { Log.Write("editor window identity unavailable: " + ex.Message); }
-                }
-                if (matches.Count == 1) { BringWindow(ws.Id, matches[0], WindowScan.Pid(matches[0])); return; }
-                if (takeover.Active && !takeover.Controlling && takeover.WorkspaceId == ws.Id) return;
-                GoWorkspace(ws.Id);
-                ShowNotice(matches.Count == 0 ? "Quartz Editor local window not found. Start it on Editor first." : "Multiple Quartz Editor windows. Choose Bring to Main in the view.");
-                return;
-            }
-            MessageBox.Show("The Editor workspace is not connected.", "Quartz Workspace Switcher", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            if (id == null) return;
+            GoWorkspace(id);
+            if (Visible && currentId == id) ChooseWindowToBring();
         }
 
         void BringWindow(string workspaceId, IntPtr hwnd, uint pid)
@@ -5386,9 +5333,9 @@ namespace Quartz.WorkspaceSwitcher
             if (takeover.Controlling)
             {
                 WorkspaceInfo controlled = StateStore.Find(next, takeover.WorkspaceId);
-                if (controlled != null && !controlled.Connected) ReleaseControl(controlled.Id + " disconnected");
+                if (controlled == null || !controlled.Connected) ReleaseControl(takeover.WorkspaceId + " disconnected");
             }
-            if (!animTimer.Enabled && next.Count > 0)
+            if (!animTimer.Enabled)
             {
                 Rectangle before = viewport;
                 SetSpaces(next);

@@ -12,11 +12,29 @@ node packages/cli/index.cjs init
 node packages/cli/index.cjs desktop
 npm run status
 npm test
+powershell -NoProfile -File tests/desktop.ps1
 ```
 
 The tray switcher discovers connected virtual displays and provides preview, pause, takeover, and moving a window to the primary display and back. Configure extra displays only when a task needs them. The switcher and server share state under `%APPDATA%/AgentWorkspaces`. These tools run in your existing Windows session and do not establish an RDP session.
 
 Only run one switcher on a Windows desktop. If upgrading from the original Quartz installation, see [migration](docs/migration.md) first.
+
+## Customize a layout
+
+Right-click the tray icon to rename a workspace or choose a window to bring to Main. Labels can change while an agent works. IDs stay stable. Ctrl+Alt+1 through 9 select connected displays from left to right, then top to bottom. Add Shift to send the focused window from Main. Use the arrow shortcuts with Ctrl+Alt or the tray for larger layouts.
+
+The CLI accepts IDs from `npm run status`. Substitute your own display and ID in these examples.
+
+```powershell
+node packages/cli/index.cjs displays
+node packages/cli/index.cjs rename display3 "Mobile QA"
+node packages/cli/index.cjs route display3 example.exe "Another App.exe"
+node packages/cli/index.cjs route display3
+```
+
+Each route command replaces the list of executable names for that workspace. The final command clears it. A route applies to newly created windows of every matching executable. For a shared executable such as a browser, use the process launcher to target a specific task. Explicit process claims take priority. The automatic allocator skips routed displays and project defaults. Request a routed display by ID. Project defaults remain reserved for their owners.
+
+The switcher discovers virtual displays. To use an additional unassigned secondary display, run `node packages/cli/index.cjs create DISPLAY "Workspace name"` with the exact device name from the display list.
 
 ## Connect an agent
 
@@ -42,7 +60,7 @@ The agent discovers available displays, explains its GUI task, reserves an avail
 - Windows extended-display discovery, independent of the AI client.
 - Existing empty display reservation, stable agent ownership, explicit release and workspace-scoped input.
 - Human pause, takeover, preview and window transfer controls inherited from the existing switcher.
-- Compatibility catalog for the installed Quartz editor/engine layout.
+- Compatibility catalog for existing workspace layouts.
 
 Automatic display creation, a task queue for pooled displays, VM provisioning, a production installer, and live migration of existing owners are planned. Same-session workspaces are a GUI routing mechanism; they share the OS, files and processes. A VM backend will be needed for isolation of untrusted tasks.
 

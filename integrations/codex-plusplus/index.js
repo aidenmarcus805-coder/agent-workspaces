@@ -28,8 +28,6 @@ const MENU_CONTEXT_TTL = 1500; // ms a sidebar interaction may wait for its DOM 
 const MONITOR = '<rect x="1.75" y="2.75" width="12.5" height="8.5" rx="1.5"/><path d="M5.5 13.75h5M8 11.25v2.5"/>';
 const ICONS = {
   monitor: MONITOR,
-  editor: `${MONITOR}<path d="M6.5 5.25 5 7l1.5 1.75M9.5 5.25 11 7 9.5 8.75"/>`,
-  engine: `${MONITOR}<path d="M8.75 4.5 6.75 7.25h2.5L7.25 10"/>`,
   chevron: '<path d="m6 4 4 4-4 4"/>',
   check: '<path d="m3.5 8.25 3 3 6-6.75"/>',
   pause: '<path d="M6 4v8M10 4v8"/>',
@@ -434,10 +432,8 @@ function mount(api) {
     const toggle = ws.status === 'active'
       ? make('Pause agent', 'pause', { run: () => setStatus(ws.id, 'paused') })
       : make('Resume agent', 'resume', { run: () => setStatus(ws.id, 'active') });
-    const bringEditor = ws.id === 'editor'
-      ? [make('Bring Quartz Editor to Main', 'view', { switcher: true, run: () => switcher('bring-editor', ws.id) })]
-      : [];
-    return [...bringEditor, toggle, peek, takeOver];
+    const bring = make('Bring window to Main', 'view', { switcher: true, run: () => switcher('pick', ws.id) });
+    return [bring, toggle, peek, takeOver];
   }
 
   // ---------------------------------------------------------------------------

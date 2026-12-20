@@ -9,7 +9,7 @@
 // for as long as the command runs. WorkspaceSwitcher.exe homes each new
 // top-level window of the claimed process tree onto that workspace once, while
 // the workspace is still active, connected and at the claimed generation.
-// Without a workspace the command still runs, untagged.
+// Require a connected workspace assigned to this agent.
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
@@ -82,7 +82,9 @@ function updateClaims(mutate) {
     try {
       const parsed = JSON.parse(fs.readFileSync(CLAIMS_PATH, 'utf8').replace(/^﻿/, ''));
       if (Array.isArray(parsed?.claims)) claims = parsed.claims;
-    } catch {}
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
     claims = mutate(claims.filter(c => c && Number.isSafeInteger(c.pid) && pidAlive(c.pid)));
     if (claims.length) atomicWrite(CLAIMS_PATH, JSON.stringify({ version: 1, claims }, null, 2));
     else { try { fs.unlinkSync(CLAIMS_PATH); } catch {} }
@@ -109,6 +111,9 @@ try {
 const env = { ...process.env };
 if (workspace) {
   const b = workspace.bounds;
+  env.AGENT_WORKSPACES_WORKSPACE = workspace.id;
+  env.AGENT_WORKSPACES_GENERATION = String(workspace.generation);
+  env.AGENT_WORKSPACES_BOUNDS = JSON.stringify(b);
   env.QUARTZ_WORKSPACE = workspace.id;
   env.QUARTZ_WORKSPACE_GENERATION = String(workspace.generation);
   env.QUARTZ_WORKSPACE_BOUNDS = JSON.stringify({ x: b.x, y: b.y, width: b.width, height: b.height });

@@ -288,13 +288,9 @@ function runSwitcher(args) {
 
 async function switcherAction(input, log) {
   const action = input?.action;
-  if (action === 'bring-editor') {
-    await runSwitcher(['--bring-editor']);
-    return { ok: true };
-  }
   // peek = View screen, control = Take control (nothing moves), bring = move
   // its windows onto the main display. 'takeover' is an alias of control.
-  const verb = { peek: '--peek', control: '--control', takeover: '--control', bring: '--bring' }[action];
+  const verb = { pick: '--pick', peek: '--peek', control: '--control', takeover: '--control', bring: '--bring' }[action];
   if (verb) {
     const workspaceId = requireWorkspace(input);
     await runSwitcher([verb, workspaceId]);

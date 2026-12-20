@@ -73,7 +73,7 @@ function normalizeWorkspaceId(value, state = null) {
   if (typeof value !== 'string') return null;
   const v = value.trim().toLowerCase();
   if (!WORKSPACE_ID_RE.test(v)) return null;
-  if (state && !state.workspaces?.[v]) return null;
+  if (state && !Object.hasOwn(state.workspaces, v)) return null;
   return v;
 }
 
@@ -117,15 +117,14 @@ function workspaceIds(state) {
 function mergeState(parsed) {
   if (!parsed || typeof parsed !== 'object') throw new Error('state.json is not an object');
   const now = Date.now();
-  const defaults = {};
   const saved = parsed.workspaces && typeof parsed.workspaces === 'object' ? parsed.workspaces : {};
-  let ids = Object.keys(saved).filter(id => WORKSPACE_ID_RE.test(id) && saved[id] && typeof saved[id] === 'object');
+  const ids = Object.keys(saved).filter(id => WORKSPACE_ID_RE.test(id) && saved[id] && typeof saved[id] === 'object');
 
 
   const workspaces = {};
   for (const id of ids) {
     const own = saved[id] && typeof saved[id] === 'object' ? saved[id] : {};
-    const base = defaults[id] || {
+    const base = {
       id, label: titleCase(id), display: null, allowedApps: [], status: 'active', generation: 1, connected: true,
       assignedThreadId: null, assignedThreadTitle: null, activeLease: null, updatedAt: now
     };
@@ -159,12 +158,12 @@ function mergeState(parsed) {
     const project = normalizeProjectId(pid);
     if (key && project) threadProjects[key] = project;
   }
-  const settings = { ...DEFAULT_SETTINGS };
+  const settings = { ...parsed.settings, ...DEFAULT_SETTINGS };
   for (const key of Object.keys(DEFAULT_SETTINGS)) {
     const value = Number(parsed.settings?.[key]);
     if (Number.isFinite(value) && value >= 0) settings[key] = value;
   }
-  return { version: 1, settings, workspaces, threads, projects, threadProjects };
+  return { ...parsed, version: 1, settings, workspaces, threads, projects, threadProjects };
 }
 
 function sleepSync(ms) {
@@ -173,7 +172,7 @@ function sleepSync(ms) {
 
 // Cross-process lock: an exclusively created sibling file. A lock older than
 // LOCK_STALE_MS belongs to a crashed writer and is broken; after LOCK_WAIT_MS
-// the caller proceeds unlocked rather than wedging every GUI tool.
+// the caller fails without writing.
 function withFileLock(targetPath, fn) {
   const lockPath = `${targetPath}.lock`;
   fs.mkdirSync(path.dirname(lockPath), { recursive: true });
@@ -224,15 +223,19 @@ function atomicWrite(filePath, text) {
 // Fails closed: a missing file is initialised with defaults, but a file that
 // exists and cannot be parsed throws instead of being reset (a reset would
 // silently lift a pause or manual takeover).
-function loadState() {
+function readState() {
   let raw;
   try {
     raw = fs.readFileSync(getStatePath(), 'utf8');
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
-    return saveState(defaultState());
+    return null;
   }
   return mergeState(JSON.parse(raw.replace(/^﻿/, '')));
+}
+
+function loadState() {
+  return readState() ?? withFileLock(getStatePath(), () => readState() ?? saveState(defaultState()));
 }
 
 function saveState(state) {
@@ -243,7 +246,7 @@ function saveState(state) {
 // Locked read-modify-write. The mutator returns false to skip the write.
 function updateState(mutate) {
   return withFileLock(getStatePath(), () => {
-    const state = loadState();
+    const state = readState() ?? defaultState();
     return mutate(state) === false ? state : saveState(state);
   });
 }
@@ -259,6 +262,8 @@ function assignThread(threadId, workspaceId, title = null) {
     // A thread owns at most one workspace: release whatever it held before.
     for (const ws of Object.values(state.workspaces)) {
       if (normalizeThreadId(ws.assignedThreadId) === tid && ws.id !== wsId) {
+        requireIdle(ws);
+        ws.generation++;
         ws.assignedThreadId = null;
         ws.assignedThreadTitle = null;
         ws.updatedAt = now;
@@ -269,7 +274,11 @@ function assignThread(threadId, workspaceId, title = null) {
     if (wsId) {
       const ws = state.workspaces[wsId];
       const previousOwner = normalizeThreadId(ws.assignedThreadId);
-      if (previousOwner && previousOwner !== tid) delete state.threads[previousOwner];
+      if (previousOwner && previousOwner !== tid) throw new Error('Workspace already assigned.');
+      if (!previousOwner) {
+        requireIdle(ws);
+        ws.generation++;
+      }
       state.threads[tid] = wsId;
       ws.assignedThreadId = tid;
       ws.assignedThreadTitle = typeof title === 'string' && title.trim() ? title.trim().slice(0, 200) : null;
@@ -325,6 +334,38 @@ function setWorkspaceStatus(workspaceId, status) {
   });
 }
 
+function requireIdle(ws) {
+  if (ws.status === 'takeover' || leaseLive(ws.activeLease)) throw new Error('Workspace is in use.');
+}
+
+function configureWorkspace(id, options) {
+  return updateState(state => {
+    const key = normalizeWorkspaceId(id, state);
+    if (!key) throw new Error('Unknown workspace.');
+    const ws = state.workspaces[key];
+    if (Object.hasOwn(options, 'label')) {
+      const label = options.label?.trim();
+      if (!label || label.length > 40) throw new Error('Enter a label of 1 to 40 characters.');
+      ws.label = label;
+    }
+    if (options.routeApps) {
+      requireIdle(ws);
+      const apps = new Set();
+      for (const entry of options.routeApps) {
+        const exe = entry.trim().toLowerCase();
+        if (!/^[^\\/:*?"<>|]+\.exe$/.test(exe)) throw new Error('Use executable names such as example.exe.');
+        if (Object.values(state.workspaces).some(other => other !== ws &&
+            other.routeApps?.some(name => name.toLowerCase() === exe))) {
+          throw new Error(exe + ' already routes to another workspace.');
+        }
+        apps.add(exe);
+      }
+      ws.routeApps = [...apps];
+    }
+    ws.updatedAt = Date.now();
+  });
+}
+
 // A new workspace on a detected monitor. The id derives from the label,
 // deduplicated with a numeric suffix. Returns the id.
 function createWorkspace(label, display, bounds) {
@@ -339,6 +380,7 @@ function createWorkspace(label, display, bounds) {
     let base = name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^[-_]+/, '');
     if (!/^[a-z]/.test(base)) base = `ws-${base}`;
     base = base.slice(0, 28).replace(/[-_]+$/, '');
+    if (['main', 'none', 'constructor'].includes(base)) base = 'ws-' + base;
     let id = base;
     for (let n = 2; state.workspaces[id]; n++) id = `${base}-${n}`;
     state.workspaces[id] = {
@@ -359,7 +401,8 @@ function deleteWorkspace(workspaceId) {
     const wsId = normalizeWorkspaceId(workspaceId, state);
     if (!wsId) throw new Error(`Unknown workspace: ${workspaceId}`);
     if (Object.keys(state.workspaces).length <= 1) throw new Error('The last workspace cannot be deleted.');
-    if (state.workspaces[wsId].status === 'takeover') throw new Error('Return it to Main before deleting it.');
+    requireIdle(state.workspaces[wsId]);
+    if (state.workspaces[wsId].assignedThreadId) throw new Error('Release this workspace before deleting it.');
     delete state.workspaces[wsId];
     for (const [tid, id] of Object.entries(state.threads)) if (id === wsId) delete state.threads[tid];
     for (const [pid, id] of Object.entries(state.projects)) if (id === wsId) delete state.projects[pid];
@@ -449,10 +492,11 @@ function watchDataDir(onChange) {
 // the project the thread belongs to.
 function resolveWorkspace(state, { explicitWorkspace, threadId } = {}) {
   const explicit = normalizeWorkspaceId(explicitWorkspace, state);
-  if (explicit) return { workspace: state.workspaces[explicit], source: 'argument' };
+  if (explicitWorkspace != null) return explicit ? { workspace: state.workspaces[explicit], source: 'argument' } : null;
 
-  const envWs = normalizeWorkspaceId(process.env.AGENT_WORKSPACES_WORKSPACE || process.env.QUARTZ_WORKSPACE, state);
-  if (envWs) return { workspace: state.workspaces[envWs], source: 'environment' };
+  const requested = process.env.AGENT_WORKSPACES_WORKSPACE || process.env.QUARTZ_WORKSPACE;
+  const envWs = normalizeWorkspaceId(requested, state);
+  if (requested) return envWs ? { workspace: state.workspaces[envWs], source: 'environment' } : null;
 
   const tid = normalizeThreadId(threadId ?? process.env.AGENT_WORKSPACES_AGENT_ID ?? process.env.CODEX_THREAD_ID);
   if (!tid) return null;
@@ -518,6 +562,7 @@ module.exports = {
   linkThreads,
   setWorkspaceStatus,
   createWorkspace,
+  configureWorkspace,
   deleteWorkspace,
   leaseLive,
   acquireLease,

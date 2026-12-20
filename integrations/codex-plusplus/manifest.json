@@ -3,7 +3,7 @@
   "name": "Agent Workspaces",
   "version": "0.1.0",
   "githubRepo": "aidenmarcus805-coder/agent-workspaces",
-  "description": "Assign Codex threads to virtual-monitor workspaces (Editor and Engine) with view, pause, manual takeover, and resume controls.",
+  "description": "Assign Codex threads to virtual-monitor workspaces with view, pause, manual takeover, and resume controls.",
   "scope": "both",
   "main": "index.js",
   "permissions": ["ipc", "codex-runtime"]

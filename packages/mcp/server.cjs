@@ -99,7 +99,6 @@ const { randomUUID } = require('node:crypto');
 const AGENT_ID = normalizeThreadId(process.env.AGENT_WORKSPACES_AGENT_ID || process.env.CODEX_THREAD_ID) || `agent-${randomUUID()}`;
 const LEASE_HOLDER = `session-${randomUUID()}`;
 const LEGACY_BRIDGE = process.env.AGENT_WORKSPACES_LEGACY_BRIDGE === '1' || getDataDir().toLowerCase().includes('codex-plusplus');
-let selectedWorkspace = null;
 const ALLOWED_TOOLS = new Set([...WINDOW_TARGETED_TOOLS, ...MUTATING_GUI_TOOLS, 'list_windows']);
 ALLOWED_TOOLS.delete('move_cursor');
 ALLOWED_TOOLS.delete('run_steps');
@@ -521,7 +520,7 @@ function usableWindow(w) {
 
 // Verify a resolved target lies on the workspace monitor.
 async function assertInScope(target, workspace, where) {
-  const live = await fetchLiveWindows();
+  const live = await fetchLiveWindows(true);
   if (target.window_id != null) {
     const win = live.find(w => Number(w.window_id) === target.window_id);
     if (!win || !windowInWorkspace(win, workspace) || (target.pid != null && Number(win.pid) !== target.pid)) {
@@ -884,6 +883,7 @@ function publicWorkspace(ws) {
   return {
     id: ws.id,
     label: ws.label,
+    routeApps: ws.routeApps || [],
     display: ws.display,
     bounds: ws.bounds,
     status: ws.status,
@@ -899,21 +899,11 @@ function summarizeWindow(w) {
   return { app_name: w.app_name, pid: w.pid, window_id: w.window_id, title: w.title, bounds: w.bounds || null };
 }
 
-function filterWindowPayload(payload, workspace) {
-  if (!payload || !Array.isArray(payload.windows)) return false;
-  payload.windows = payload.windows.filter(w => windowInWorkspace(w, workspace));
-  if (Array.isArray(payload._legacy_windows)) payload._legacy_windows = payload._legacy_windows.filter(w => windowInWorkspace(w, workspace));
-  payload.workspace = publicWorkspace(workspace);
-  return true;
-}
-
 function workspaceProperty() {
-  let ids = [];
-  try { ids = workspaceIds(loadState()); } catch {}
   return {
     type: 'string',
-    ...(ids.length ? { enum: ids } : {}),
-    description: `Virtual-monitor workspace${ids.length ? ` (${ids.map(id => `"${id}"`).join(', ')})` : ''}. Optional when the agent already owns a workspace.`
+    pattern: '^[a-z][a-z0-9_-]{0,31}$',
+    description: 'Stable workspace ID from workspace_catalog. Omit for automatic selection or the current assignment.'
   };
 }
 
@@ -985,16 +975,17 @@ childRl.on('line', line => {
     if (MUTATING_GUI_TOOLS.has(meta.toolName)) invalidateWindows();
   }
 
-  if (meta?.toolName === 'list_windows' && meta.workspace && msg.result) {
-    try {
-      const scoped = filterWindowPayload(msg.result.structuredContent, meta.workspace);
-      const text = firstTextJson(msg.result);
-      if (text && filterWindowPayload(text.value, meta.workspace)) text.node.text = JSON.stringify(text.value, null, 2);
-      else if (!scoped && !msg.result.isError) throw new Error('No scoped inventory');
-    } catch {
-      sendToClient(makeToolError(msg.id, 'window_inventory_unavailable', 'list_windows returned an unexpected shape; it was withheld because it could not be scoped to the workspace.'));
+  if (meta?.toolName === 'list_windows' && meta.workspace && msg.result && !msg.result.isError) {
+    const inventory = payloadOf(msg.result);
+    if (!Array.isArray(inventory?.windows)) {
+      sendToClient(makeToolError(msg.id, 'window_inventory_unavailable', 'The driver returned an unknown window inventory format.'));
       return;
     }
+    const scoped = {
+      windows: inventory.windows.filter(win => windowInWorkspace(win, meta.workspace)),
+      workspace: publicWorkspace(meta.workspace)
+    };
+    msg.result = {structuredContent: scoped, content: [{type:'text', text:JSON.stringify(scoped)}]};
   }
 
   if (meta?.toolName === 'get_window_state' && meta.window && msg.result && !msg.result.isError) {
@@ -1012,6 +1003,9 @@ async function handleToolCall(msg) {
     : {};
   const explicitWorkspace = args.workspace;
   delete args.workspace;
+  if (explicitWorkspace !== undefined && (typeof explicitWorkspace !== 'string' || !/^[a-z][a-z0-9_-]{0,31}$/.test(explicitWorkspace))) {
+    throw new ScopeError('invalid_workspace', 'Use a workspace ID from workspace_catalog.');
+  }
 
   let state;
   try {
@@ -1030,13 +1024,24 @@ async function handleToolCall(msg) {
     const releasing = toolName === 'workspace_release';
     const reason = typeof args.reason === 'string' ? args.reason.trim() : '';
     if (!releasing && !reason) throw new ScopeError('reason_required', 'Describe the GUI task requiring a workspace.');
-    const candidates = releasing ? [owned] : owned ? [owned] : Object.values(state.workspaces).filter(ws => (!explicitWorkspace || ws.id === explicitWorkspace) && !ws.assignedThreadId);
+    const candidates = owned || releasing ? [owned] : workspaceIds(state)
+      .map(id => state.workspaces[id])
+      .filter(ws => !ws.assignedThreadId && !Object.values(state.projects).includes(ws.id) &&
+        (explicitWorkspace || !ws.routeApps?.length));
     const live = await fetchLiveWindows(true);
-    const candidate = candidates.find(ws => ws && (!explicitWorkspace || ws.id === explicitWorkspace) && ws.connected && ws.status === 'active' && !leaseLive(ws.activeLease) && (!releasing && owned === ws || !live.some(win => windowInWorkspace(win, ws))));
+    const candidate = candidates.find(ws => {
+      if (!ws || (explicitWorkspace && ws.id !== explicitWorkspace)) return false;
+      if (!ws.connected || ws.status !== 'active' || leaseLive(ws.activeLease)) return false;
+      return (!releasing && owned === ws) || !live.some(win => windowInWorkspace(win, ws));
+    });
     if (!candidate) throw new ScopeError('workspace_unavailable', 'No matching active, empty, available workspace. Existing windows and owners are preserved.');
     const updated = updateState(current => {
       const ws = current.workspaces[candidate.id];
       if (!ws || ws.generation !== candidate.generation || ws.status !== 'active' || !ws.connected || !sameBounds(ws.bounds,candidate.bounds) || leaseLive(ws.activeLease) || ws.assignedThreadId !== candidate.assignedThreadId) throw new ScopeError('workspace_changed', 'Workspace changed during reservation.');
+      if (owned && !releasing) return false;
+      if (!releasing && (Object.values(current.projects).includes(ws.id) || (!explicitWorkspace && ws.routeApps?.length))) {
+        throw new ScopeError('workspace_changed', 'Workspace routing changed during reservation.');
+      }
       if (!releasing && Object.values(current.workspaces).some(other => other.id !== ws.id && other.assignedThreadId === AGENT_ID)) throw new ScopeError('already_assigned', 'Agent already owns a workspace.');
       ws.assignedThreadId = releasing ? null : AGENT_ID;
       ws.assignedThreadTitle = releasing ? null : reason.slice(0,200);
@@ -1044,11 +1049,10 @@ async function handleToolCall(msg) {
       ws.updatedAt = Date.now();
       if (releasing) delete current.threads[AGENT_ID]; else current.threads[AGENT_ID] = ws.id;
     });
-    selectedWorkspace = releasing ? null : candidate.id;
     sendToClient(makeToolOk(msg.id, {agentId:AGENT_ID, workspace:publicWorkspace(updated.workspaces[candidate.id]), released:releasing}));
     return;
   }
-  const resolved = resolveWorkspace(state, { explicitWorkspace: explicitWorkspace || selectedWorkspace, threadId: AGENT_ID });
+  const resolved = resolveWorkspace(state, { explicitWorkspace, threadId: AGENT_ID });
   let workspace = resolved?.workspace || null;
   if (workspace && (workspace.assignedThreadId !== AGENT_ID || (explicitWorkspace && explicitWorkspace !== workspace.id))) workspace = null;
 
