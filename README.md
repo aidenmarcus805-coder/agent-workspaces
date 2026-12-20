@@ -21,7 +21,7 @@ Only run one switcher on a Windows desktop. If upgrading from the original Quart
 
 ## Customize a layout
 
-Right-click the tray icon to rename a workspace or choose a window to bring to Main. Labels can change while an agent works. IDs stay stable. Ctrl+Alt+1 through 9 select connected displays from left to right, then top to bottom. Add Shift to send the focused window from Main. Use the arrow shortcuts with Ctrl+Alt or the tray for larger layouts.
+Right-click the tray icon to rename a workspace or choose a window to bring to Main. Labels can change while an agent works. IDs stay stable. Ctrl+Alt+1 through 9 select connected displays from left to right, then top to bottom. When Windows reserves a number shortcut, the switcher tries Ctrl+Alt+F1 through F9 for the corresponding slot. Add Shift to the number shortcut to send the focused window from Main. Use the arrow shortcuts with Ctrl+Alt or the tray for larger layouts.
 
 The CLI accepts IDs from `npm run status`. Substitute your own display and ID in these examples.
 
@@ -32,7 +32,7 @@ node packages/cli/index.cjs route display3 example.exe "Another App.exe"
 node packages/cli/index.cjs route display3
 ```
 
-Each route command replaces the list of executable names for that workspace. The final command clears it. A route applies to newly created windows of every matching executable. For a shared executable such as a browser, use the process launcher to target a specific task. Explicit process claims take priority. The automatic allocator skips routed displays and project defaults. Request a routed display by ID. Project defaults remain reserved for their owners.
+Each route command replaces the list of executable names for that workspace. The final command clears it. A route applies to newly created windows of every matching executable. Use an absolute Windows executable path to match one installation of a shared runtime. Use the process launcher to target a specific task within the same installation. Explicit process claims take priority. The automatic allocator skips routed displays and project defaults. Request a routed display by ID. Project defaults remain reserved for their owners.
 
 The switcher discovers virtual displays. To use an additional unassigned secondary display, run `node packages/cli/index.cjs create DISPLAY "Workspace name"` with the exact device name from the display list.
 

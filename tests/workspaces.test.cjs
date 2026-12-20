@@ -77,6 +77,7 @@ test('live custom layout, routing and ownership survive edits', async t => {
   assert.equal(cli('route','lab','example.EXE').status, 1);
   const catalog = (await client.call('workspace_catalog')).payload.workspaces;
   assert.deepEqual(catalog.map(ws => ws.id), ['lab-2','lab','ws-main']);
+  assert.deepEqual(catalog.map(ws => ws.availability), ['explicit-only','available','available']);
   const claim = await client.call('workspace_acquire',{reason:'Test allocation'});
   assert.equal(claim.payload.workspace.id, 'lab');
   assert.equal(cli('rename','lab','Mobile QA').status, 0);

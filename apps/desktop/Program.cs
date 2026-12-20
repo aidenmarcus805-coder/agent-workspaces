@@ -2936,14 +2936,16 @@ namespace Quartz.WorkspaceSwitcher
                 StringBuilder path = new StringBuilder(32768);
                 uint size = (uint)path.Capacity;
                 if (!QueryFullProcessImageName(process, 0, path, ref size)) return null;
-                string exe = Path.GetFileName(path.ToString());
+                string fullPath = path.ToString();
+                string exe = Path.GetFileName(fullPath);
                 WorkspaceInfo match = null;
                 foreach (WorkspaceInfo ws in spaces)
                 {
                     if (ws.RouteApps == null) continue;
                     foreach (object entry in ws.RouteApps)
                     {
-                        if (!exe.Equals(entry as string, StringComparison.OrdinalIgnoreCase)) continue;
+                        if (!exe.Equals(entry as string, StringComparison.OrdinalIgnoreCase) &&
+                            !fullPath.Equals(entry as string, StringComparison.OrdinalIgnoreCase)) continue;
                         if (match != null && match != ws) return null;
                         match = ws;
                     }
@@ -3448,7 +3450,7 @@ namespace Quartz.WorkspaceSwitcher
             }
             for (int slot = registeredSlots; slot < count; slot++)
             {
-                Reg(100 + slot, ca, (uint)(0x31 + slot));
+                if (!Reg(100 + slot, ca, (uint)(0x31 + slot))) Reg(100 + slot, ca, (uint)(0x70 + slot));
                 Reg(200 + slot, ca | Native.MOD_SHIFT, (uint)(0x31 + slot));
             }
             registeredSlots = count;

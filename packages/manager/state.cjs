@@ -352,8 +352,13 @@ function configureWorkspace(id, options) {
       requireIdle(ws);
       const apps = new Set();
       for (const entry of options.routeApps) {
-        const exe = entry.trim().toLowerCase();
-        if (!/^[^\\/:*?"<>|]+\.exe$/.test(exe)) throw new Error('Use executable names such as example.exe.');
+        const value = entry.trim().toLowerCase();
+        const absolute = /^[a-z]:[\\/]/.test(value);
+        const exe = absolute ? path.win32.normalize(value) : value;
+        const name = absolute ? path.win32.basename(exe) : exe;
+        if (!/^[^\\/:*?"<>|]+\.exe$/.test(name) || (absolute && /[:*?"<>|]/.test(exe.slice(2)))) {
+          throw new Error('Use an executable name or full Windows executable path.');
+        }
         if (Object.values(state.workspaces).some(other => other !== ws &&
             other.routeApps?.some(name => name.toLowerCase() === exe))) {
           throw new Error(exe + ' already routes to another workspace.');

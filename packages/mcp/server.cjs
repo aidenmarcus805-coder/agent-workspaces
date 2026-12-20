@@ -1015,7 +1015,22 @@ async function handleToolCall(msg) {
     return;
   }
   if (toolName === 'workspace_catalog') {
-    sendToClient(makeToolOk(msg.id, {agentId: AGENT_ID, legacyBridge: LEGACY_BRIDGE, workspaces: workspaceIds(state).map(id => publicWorkspace(state.workspaces[id]))}));
+    const windows = await fetchLiveWindows(true).catch(() => null);
+    const projects = new Set(Object.values(state.projects));
+    const workspaces = workspaceIds(state).map(id => {
+      const ws = state.workspaces[id];
+      let availability = 'available';
+      if (!ws.connected) availability = 'disconnected';
+      else if (ws.status !== 'active') availability = ws.status;
+      else if (ws.assignedThreadId) availability = ws.assignedThreadId === AGENT_ID ? 'owned' : 'assigned';
+      else if (leaseLive(ws.activeLease)) availability = 'busy';
+      else if (projects.has(id)) availability = 'project';
+      else if (!windows) availability = 'unknown';
+      else if (windows.some(win => windowInWorkspace(win, ws))) availability = 'occupied';
+      else if (ws.routeApps?.length) availability = 'explicit-only';
+      return {...publicWorkspace(ws), availability};
+    });
+    sendToClient(makeToolOk(msg.id, {agentId: AGENT_ID, legacyBridge: LEGACY_BRIDGE, workspaces}));
     return;
   }
   if (toolName === 'workspace_acquire' || toolName === 'workspace_release') {

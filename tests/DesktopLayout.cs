@@ -36,7 +36,7 @@ class DesktopLayout
             store.Update(delegate(Dictionary<string, object> root) {
                 var ws = Json.Obj(Json.Obj(root, "workspaces"), "display2");
                 ws["label"] = "Phone QA";
-                ws["routeApps"] = new string[] { Process.GetCurrentProcess().ProcessName + ".exe" };
+                ws["routeApps"] = new string[] { Process.GetCurrentProcess().MainModule.FileName };
                 return true;
             });
             var target = ClaimHomer.RouteFor(pid, store.Load());
