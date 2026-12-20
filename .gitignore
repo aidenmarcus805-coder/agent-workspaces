@@ -1,0 +1,10 @@
+build/
+node_modules/
+*.log
+*.tmp
+.env
+state.json
+activity.json
+claims.json
+displays.json
+takeover.json

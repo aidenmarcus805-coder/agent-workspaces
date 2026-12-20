@@ -1,0 +1,10 @@
+{
+  "name": "agent-workspaces",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MPL-2.0",
+  "repository": { "type": "git", "url": "https://github.com/aidenmarcus805-coder/agent-workspaces.git" },
+  "description": "Windows virtual monitor workspaces for MCP-capable AI agents",
+  "engines": { "node": ">=20" },
+  "scripts": { "status": "node packages/cli/index.cjs status", "mcp": "node packages/mcp/server.cjs", "test": "node --test tests/workspaces.test.cjs", "build": "powershell -NoProfile -ExecutionPolicy Bypass -File installers/build.ps1" }
+}
