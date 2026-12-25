@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const {spawn} = require('node:child_process');
+const {spawn, spawnSync} = require('node:child_process');
 const readline = require('node:readline');
 const root = path.resolve(__dirname,'..');
 async function connect(t, env) {
@@ -140,6 +140,25 @@ test('pooled queue respects FIFO, cancellation, crash grace and dedicated owners
   assert.equal((await resumed.call('workspace_release')).payload.released,true);
   assert.equal((await c.call('workspace_acquire',ask)).payload.workspace.id,'pool');
   assert.equal((await c.call('workspace_release')).payload.released,true);
+});
+
+test('the launcher starts a program for the id a reservation returned, and for no other', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'workspace-launch-'));
+  t.after(() => fs.rmSync(dir, {recursive:true, force:true}));
+  const none = {AGENT_WORKSPACES_WORKSPACE:'', QUARTZ_WORKSPACE:'', CODEX_THREAD_ID:''};
+  const client = await connect(t, {...none, AGENT_WORKSPACES_DATA_DIR:dir, AGENT_WORKSPACES_AGENT_ID:''});
+  fs.writeFileSync(path.join(dir,'state.json'), JSON.stringify({workspaces:{
+    test:{id:'test', label:'Test', display:'TEST', bounds:{x:100000,y:100000,width:640,height:480}, status:'active', connected:true, generation:1}
+  }}));
+  const {agentId} = (await client.call('workspace_acquire', {reason:'Launch test', workspace:'test'})).payload;
+  const launch = id => spawnSync(process.execPath, [path.join(root,'packages/cli/index.cjs'), 'run', '--', 'echo', 'started'],
+    {env:{...process.env, ...none, AGENT_WORKSPACES_DATA_DIR:dir, AGENT_WORKSPACES_AGENT_ID:id}, encoding:'utf8', windowsHide:true});
+  const own = launch(agentId);
+  assert.equal(own.status, 0, own.stderr);
+  assert.match(own.stdout, /started/);
+  const other = launch('agent-00000000-0000-4000-8000-000000000000');
+  assert.equal(other.status, 1);
+  assert.doesNotMatch(other.stdout, /started/);
 });
 
 test('provisioning requires sustained demand, spare memory, a safe adapter and a hard cap', () => {

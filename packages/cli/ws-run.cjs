@@ -102,7 +102,7 @@ let workspace = null;
 try {
   workspace = resolveWorkspace(loadState())?.workspace || null;
   const owner = normalizeThreadId(process.env.AGENT_WORKSPACES_AGENT_ID || process.env.CODEX_THREAD_ID);
-  if (!workspace || !owner || workspace.assignedThreadId !== owner || !workspace.connected || workspace.status !== 'active') throw new Error('An active, assigned workspace is required');
+  if (!workspace || !owner || normalizeThreadId(workspace.assignedThreadId) !== owner || !workspace.connected || workspace.status !== 'active') throw new Error('An active, assigned workspace is required');
 } catch (error) {
   process.stderr.write(`[ws-run] workspace state unreadable (${error.message}); launch refused.\n`);
   process.exit(1);
